@@ -1,7 +1,8 @@
 #!/bin/sh
 # do-screenshot — take a screenshot of the X11 desktop, an area or the
 # active window, save it as PNG and copy it to the clipboard
-# usage: do-screenshot [-d dir] [desktop|area|window|delay [seconds]]
+# usage: do-screenshot [-d dir] [-t theme] [-i icons]
+#                      [desktop|area|window|delay [seconds]]
 #
 #   desktop  the whole X screen, every output
 #   area     a rectangle or a window picked with the mouse
@@ -11,6 +12,9 @@
 # Without a mode, one is picked from a rofi menu, so a key binding or a
 # bar button can run it bare (i3: bindsym --release Print exec
 # --no-startup-id do-screenshot); a menu dismissed is not an error.
+# -t gives that menu a rofi theme, and -i puts an icon before each of its
+# four entries: four words, one each for Desktop, Area, Window and
+# Window, delayed, typically glyphs of the theme's icon font.
 #
 # The file is <dir>/Screenshot_YYYY-MM-DD-HH-MM-SS.png, dir being -d,
 # else $XDG_PICTURES_DIR, else ~/Pictures; a name already taken gets a
@@ -32,10 +36,13 @@ readonly app=screenshot default_delay=5
 PATH=$PATH:/usr/local/bin
 
 usage() {
-    printf 'usage: %s [-d dir] [desktop|area|window|delay [seconds]]\n' "$prog"
-    printf '  -d dir  save into dir\n'
+    printf 'usage: %s [-d dir] [-t theme] [-i icons]\n' "$prog"
+    printf '         [desktop|area|window|delay [seconds]]\n'
+    printf '  -d dir    save into dir\n'
     # shellcheck disable=SC2016  # the variable's name, not its value
-    printf '          (default: $XDG_PICTURES_DIR, else ~/Pictures)\n'
+    printf '            (default: $XDG_PICTURES_DIR, else ~/Pictures)\n'
+    printf '  -t theme  the rofi theme of the menu\n'
+    printf '  -i icons  four words put before the menu entries, in order\n'
     printf '  without a mode, pick one from a rofi menu\n'
 }
 
@@ -48,17 +55,39 @@ have() {
     command -v "$1" > /dev/null 2>&1
 }
 
-# menu — print the mode picked from rofi, nothing when dismissed
+# icons WORDS — set the four menu icons from WORDS; fails unless four
+icons() {
+    set -f
+    # shellcheck disable=SC2086  # split into words, on purpose
+    set -- $1
+    set +f
+    [ $# -eq 4 ] || return 1
+    icon_desktop=$1 icon_area=$2 icon_window=$3 icon_delay=$4
+}
+
+# entry ICON LABEL — a menu entry, LABEL after ICON when there is one
+entry() {
+    printf '%s%s\n' "${1:+$1 }" "$2"
+}
+
+# menu — print the mode picked from rofi, nothing when dismissed; an
+# entry typed without its icon is taken too
 menu() {
     local chosen
     have rofi || die "no mode given and no rofi to ask for one"
-    chosen=$(printf '%s\n' 'Desktop' 'Area' 'Window' 'Window, delayed' |
-        rofi -dmenu -i -p Screenshot 2> /dev/null) || chosen=
+    chosen=$({
+        entry "$icon_desktop" Desktop
+        entry "$icon_area" Area
+        entry "$icon_window" Window
+        entry "$icon_delay" 'Window, delayed'
+    } | rofi -dmenu -i -p Screenshot ${theme:+-theme "$theme"} \
+        2> /dev/null) || chosen=
     case $chosen in
-    Desktop) printf 'desktop\n' ;;
-    Area) printf 'area\n' ;;
-    Window) printf 'window\n' ;;
-    'Window, delayed') printf 'delay\n' ;;
+    "$(entry "$icon_desktop" Desktop)" | Desktop) printf 'desktop\n' ;;
+    "$(entry "$icon_area" Area)" | Area) printf 'area\n' ;;
+    "$(entry "$icon_window" Window)" | Window) printf 'window\n' ;;
+    "$(entry "$icon_delay" 'Window, delayed')" | 'Window, delayed')
+        printf 'delay\n' ;;
     '') ;;
     *) die "not a mode: $chosen" ;;
     esac
@@ -107,9 +136,12 @@ markup() {
 }
 
 dir=${XDG_PICTURES_DIR:-$HOME/Pictures}
-while getopts d:h opt; do
+theme='' icon_desktop='' icon_area='' icon_window='' icon_delay=''
+while getopts d:hi:t: opt; do
     case $opt in
     d) dir=$OPTARG ;;
+    i) icons "$OPTARG" || { usage >&2; exit 2; } ;;
+    t) theme=$OPTARG ;;
     h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
     esac

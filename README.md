@@ -14,7 +14,7 @@ there is nothing to build.
 | `carddav` | list, show, add, change, edit, import, delete and back up the contacts of a CardDAV address book | Ruby 3.4 or later, with the `nokogiri` gem |
 | `compositor-picom` | run picom at an effect level -- tear, light or full -- remembered for the next login, refusing a software-rendered X server | `picom`; `glxinfo` to check the renderer |
 | `default-gateway` | print the gateway of the default route, IPv4 or IPv6, in a given FIB or table; a route with no gateway prints its interface | `route` (FreeBSD), `ip` (Linux) |
-| `do-screenshot` | screenshot the X11 desktop, a mouse-picked area or the active window (now or after a countdown) to a dated PNG, copied to the clipboard and announced; without a mode, a rofi menu asks | `maim`; `xdotool` for a window; `xclip`, `notify-send` and `rofi` when present |
+| `do-screenshot` | screenshot the X11 desktop, a mouse-picked area or the active window (now or after a countdown) to a dated PNG, copied to the clipboard and announced; without a mode, a rofi menu asks, in a theme and with icons if given | `maim`; `xdotool` for a window; `xclip`, `notify-send` and `rofi` when present |
 | `is-docked` | tell whether a laptop sits in its dock: on external power, with a USB network interface, and with an external screen | `sysctl` and `ifconfig`, with drm-kmod for the screen (else `xrandr` under X) on FreeBSD; sysfs only on Linux |
 | `low-priority` | run a command at the lowest priority the system allows | `nice`; `idprio` (FreeBSD) or `chrt` and `ionice` (Linux), used when present and permitted |
 | `mullvad-relays` | list Mullvad's VPN relays, selected by country, city, type, provider, ownership, DAITA or speed, as a table, every field, chosen fields for scripts, or a count per place; `-R` draws one at random, `-w` prints its WireGuard `[Peer]` section | `curl`, or FreeBSD's `fetch`, once a day |
@@ -125,7 +125,8 @@ line per check.
 - `screen-mirror` works under X11 only; a Wayland session has no
   `xrandr` to drive.
 - `do-screenshot` works under X11 only, like `screen-mirror`. Its menu
-  is rofi's plain dmenu, styled only by rofi's own configuration.
+  is rofi's plain dmenu: `-t` restyles it and `-i` puts an icon before
+  each entry, but its four entries and how one is picked stay fixed.
 - `term-title` knows terminals by `TERM`; one outside its list is
   refused unless `-T` names the sequences to send. Restoring a title
   needs the terminal's title stack, which screen and tmux lack.

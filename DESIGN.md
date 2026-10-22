@@ -233,6 +233,17 @@ are what follow a screenshot, not the screenshot itself, so without
 capture that fails -- an area selection cancelled -- removes the file
 maim may have left, so a failure never leaves an empty PNG behind.
 
+The look that wrapper gave the menu came back as two options rather
+than as the wrapper: `-t` hands rofi a theme, and `-i` four icons put
+before the entries. Everything else the wrapper passed on the command
+line -- the window size, the listview, mouse selection, the monitor --
+is what a `.rasi` theme can hold itself, so the tool passes the theme
+alone and knows nothing of its layout. The icons stay an option of
+their own: they are glyphs of the theme's icon font, which the theme
+cannot attach to entries, and rofi's per-row icons
+(`entry\0icon\x1fname`) were rejected because they come from the
+desktop's icon theme, not that font, and show only with `show-icons`.
+
 
 ## vorbis-edit: write back only an edit that was made
 

@@ -1,4 +1,4 @@
-.Dd October 18, 2026
+.Dd October 20, 2026
 .Dt DO-SCREENSHOT 1
 .Os
 .Sh NAME
@@ -7,6 +7,8 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl d Ar dir
+.Op Fl i Ar icons
+.Op Fl t Ar theme
 .Op Cm desktop | area | window | Cm delay Op Ar seconds
 .Nm
 .Fl h
@@ -37,6 +39,10 @@ menu, so a key binding or a bar button can run
 .Nm
 bare.
 A menu dismissed is not an error, and takes no screenshot.
+.Fl t
+and
+.Fl i
+style that menu, and are not used with a mode given.
 .Pp
 The file is
 .Pa Screenshot_YYYY-MM-DD-HH-MM-SS.png
@@ -75,6 +81,28 @@ Save into
 .Ar dir .
 .It Fl h
 Print the usage and exit.
+.It Fl i Ar icons
+Put an icon before each menu entry, followed by a space.
+.Ar icons
+is four words, separated by blanks, for
+.Ql Desktop ,
+.Ql Area ,
+.Ql Window
+and
+.Ql Window, delayed
+in that order; typically glyphs of the theme's icon font.
+Other than four words is a usage error.
+An entry typed into the menu without its icon is taken as well.
+.It Fl t Ar theme
+Hand
+.Ar theme ,
+a theme name or a
+.Pa .rasi
+file, to
+.Xr rofi 1
+as its
+.Fl theme
+for the menu.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width XDG_PICTURES_DIR
@@ -110,6 +138,12 @@ the menu on the Print key:
 bindsym --release Print exec --no-startup-id do-screenshot
 .Ed
 .Pp
+The menu in a theme of its own, and icons before its entries:
+.Bd -literal -offset indent
+bindsym --release Print exec --no-startup-id \e
+    do-screenshot -t ~/.config/rofi/screenshot.rasi -i '\[u25A3] \[u2B1A] \[u25A2] \[u23F2]'
+.Ed
+.Pp
 The focused window in ten seconds, into a directory of its own:
 .Bd -literal -offset indent
 $ do-screenshot -d ~/shots delay 10
@@ -125,6 +159,5 @@ $ do-screenshot -d ~/shots delay 10
 works under X11 only.
 Its menu is
 .Xr rofi 1 Ns 's
-plain dmenu, styled only by
-.Xr rofi 1 Ns 's
-own configuration.
+plain dmenu: a theme can restyle it, but not change its four entries or
+how a pick is made.

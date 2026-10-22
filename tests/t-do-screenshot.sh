@@ -102,6 +102,28 @@ check_eq "$(count_png "$pics")" "$before" "menu, an answer typed: no file"
 ds_ -d "$pics" window
 check_eq "$(log "$ROFI_LOG")" "" "a mode given: no menu"
 
+export ROFI_PICK=Window
+ds_ -d "$pics"
+check_eq "$(log "$ROFI_LOG")" "-dmenu -i -p Screenshot" "menu, no -t: no theme"
+ds_ -d "$pics" -t "$tmp/my theme.rasi"
+check_rc 0 "menu, -t: succeeds"
+check_eq "$(log "$ROFI_LOG")" "-dmenu -i -p Screenshot -theme $tmp/my theme.rasi" \
+    "menu, -t: the theme handed to rofi"
+export ROFI_PICK='W Window'
+ds_ -d "$pics" -i 'D A W L'
+check_rc 0 "menu, -i: succeeds"
+check_eq "$(tr '\n' '|' < "$ROFI_ENTRIES")" "D Desktop|A Area|W Window|L Window, delayed|" \
+    "menu, -i: each entry after its icon"
+check_eq "$(log "$MAIM_LOG")" "-u -f png -i 4711 $out" "menu, -i: the entry picked is taken"
+export ROFI_PICK=Area
+ds_ -d "$pics" -i 'D A W L'
+check_eq "$(log "$MAIM_LOG")" "-u -f png -s $out" "menu, -i: an entry typed without its icon"
+export ROFI_PICK='* Desktop'
+ds_ -d "$pics" -i '? * [ L'
+check_rc 1 "menu, -i: an icon is no pattern"
+check_in "$err" "not a mode: * Desktop" "menu, -i: an icon is no pattern: said so"
+unset ROFI_PICK
+
 export MAIM_FAIL=1
 before=$(count_png "$pics")
 ds_ -d "$pics" area
@@ -168,6 +190,11 @@ for args in 'bogus' 'delay x' 'delay 0' 'delay 00' 'delay -1' 'window 3' 'delay 
     ds_ -d "$pics" $args
     check_rc 2 "refuses [$args] as a usage error"
     check_eq "$(log "$MAIM_LOG")" "" "refuses [$args]: maim not called"
+done
+for icons in '' 'a b c' 'a b c d e'; do
+    ds_ -d "$pics" -i "$icons"
+    check_rc 2 "refuses -i [$icons], not four words, as a usage error"
+    check_eq "$(log "$ROFI_LOG")$(log "$MAIM_LOG")" "" "refuses -i [$icons]: no menu, no maim"
 done
 run do-screenshot -h
 check_rc 0 "-h: help"
