@@ -33,9 +33,16 @@ power is the
 .Va hw.acpi.acline
 sysctl;
 .It
-the network interface is any
+the network interface is any interface in the
+.Ql dock
+interface group
+.Pq Ql ifconfig_dock0="group dock up" ,
+which also covers a dock whose network interface is PCIe over
+Thunderbolt; failing that, any
 .Xr ue 4
-interface, which every USB ethernet driver attaches as;
+interface, which every USB ethernet driver attaches as, recognised by
+its driver name and so also once renamed with
+.Cm ifconfig name ;
 .It
 the screens are the connectors drm-kmod lists as
 .Va sys.class.drm.card Ns Ar N Ns Va - Ns Ar connector Ns Va .status

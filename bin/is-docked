@@ -7,8 +7,9 @@
 # not an internal panel (eDP, LVDS, DSI).  Prints "docked=<criteria>" and
 # exits 0, or prints "undocked" and exits 1; 2 is a usage error.
 #
-#   FreeBSD: hw.acpi.acline; a ue(4) interface, which every USB ethernet
-#            driver attaches as; the connectors drm-kmod lists under the
+#   FreeBSD: hw.acpi.acline; an interface in the "dock" group, else a
+#            ue(4) one, which every USB ethernet driver attaches as,
+#            even renamed; the connectors drm-kmod lists under the
 #            sys.class.drm sysctls, or xrandr(1) under X without them.
 #   Linux:   a Mains or USB supply online in /sys/class/power_supply (a
 #            USB-C dock powers the laptop over USB); a network interface
@@ -49,12 +50,25 @@ freebsd_power() {
     [ "$(sysctl -q -n hw.acpi.acline 2> /dev/null)" = 1 ]
 }
 
+# Any interface in the "dock" group first: that is the dock's own
+# say-so, and covers a Thunderbolt dock's PCIe NIC as well. Otherwise a
+# ue(4) one, by the driver, not the name: an interface renamed with
+# ifconfig name (dock0) still reports "drivername: ue0" under -D.
 freebsd_usb_nic() {
     local ifc
+    for ifc in $(ifconfig -g dock 2> /dev/null); do
+        printf '%s\n' "$ifc"
+        return 0
+    done
     for ifc in $(ifconfig -l); do
         case $ifc in
         ue[0-9]*) printf '%s\n' "$ifc"; return 0 ;;
         esac
+        if ifconfig -D "$ifc" 2> /dev/null |
+            grep -q '^[[:space:]]*drivername: ue[0-9]'; then
+            printf '%s\n' "$ifc"
+            return 0
+        fi
     done
     return 1
 }

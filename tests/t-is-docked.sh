@@ -51,6 +51,32 @@ export IFCONFIG_LIST="em0 lo0 wlan0 tun0"
 run is-docked
 check_rc 1 "FreeBSD with no ue interface: undocked"
 
+# The dock's ue0 renamed dock0 by ifconfig name: ifconfig -D still
+# gives the driver name; em0's gives em0.
+docked_freebsd
+export IFCONFIG_DIR="$tmp/ifconfig" IFCONFIG_LIST="em0 lo0 wlan0 dock0"
+mkdir -p "$IFCONFIG_DIR"
+printf 'em0: flags=8843<UP> metric 0 mtu 1500\n\tdrivername: em0\n' \
+    > "$IFCONFIG_DIR/em0"
+printf 'dock0: flags=8843<UP> metric 0 mtu 1500\n\tdrivername: ue0\n' \
+    > "$IFCONFIG_DIR/dock0"
+run is-docked -v
+check_rc 0 "FreeBSD, the ue interface renamed: docked"
+check_in "$err" "usb_nic: yes (dock0)" "FreeBSD, the renamed interface named"
+rm -f -- "$IFCONFIG_DIR/dock0"
+printf 'dock0: flags=8843<UP> metric 0 mtu 1500\n\tdrivername: em1\n' \
+    > "$IFCONFIG_DIR/dock0"
+run is-docked
+check_rc 1 "FreeBSD, a renamed interface that is not ue: undocked"
+
+# A Thunderbolt dock's PCIe NIC, not ue, but in the dock group.
+export IFCONFIG_LIST="em0 lo0 wlan0 igc0"
+printf 'igc0\n' > "$IFCONFIG_DIR/group.dock"
+run is-docked -v
+check_rc 0 "FreeBSD, an interface in the dock group: docked"
+check_in "$err" "usb_nic: yes (igc0)" "FreeBSD, the dock group's interface named"
+unset IFCONFIG_DIR
+
 docked_freebsd
 SYSCTL_DRM=$(drm_sysctls DP-1 disconnected HDMI-A-1 disconnected)
 run is-docked

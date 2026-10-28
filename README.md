@@ -118,7 +118,8 @@ line per check.
 - `default-gateway` reports the first nexthop of a multipath route only.
 - `is-docked` recognises the dock by what it provides, not by what it
   is: any USB network interface counts, and a dock whose network
-  interface is PCIe over Thunderbolt does not.
+  interface is PCIe over Thunderbolt does not -- on FreeBSD, unless
+  that interface is put in the `dock` group.
 - `openwrt-acl` defaults to the router `maxwell` and the SSID
   `rezo_zero`; set `OPENWRT_ACL_HOST` and `OPENWRT_ACL_SSID`, or use `-H`
   and `-s`.

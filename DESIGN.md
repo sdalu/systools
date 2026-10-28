@@ -220,6 +220,15 @@ used: it covers only ACPI docking stations (`_DCK`), not USB-C docks.
 Internal panels -- eDP, LVDS and DSI -- never count as the external
 screen.
 
+On FreeBSD the interface is looked for first in the `dock` interface
+group, then as a `ue` one by its driver name (`ifconfig -D`), not its
+interface name. Matching `ue*` names broke as soon as rc.conf renamed
+the dock's interface `dock0`. The group is the user's own statement of
+which interface is the dock's, and the only way a Thunderbolt dock's
+PCIe NIC can count; the driver name keeps a host that sets no group
+working. `net.ue.<N>` sysctls were not used: they say a `ue` exists, not
+which interface it now is, and `-v` names it.
+
 
 ## do-screenshot: the mode is an argument, the menu a fallback
 
