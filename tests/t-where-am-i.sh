@@ -2,7 +2,8 @@
 # where-am-i: the place for an associated SSID from the configuration,
 # unknown otherwise, on FreeBSD (real ifconfig output in tests/data/) and
 # on Linux (iw, else wpa_cli, over a sysfs tree), the interface chosen,
-# the wired facts -v reports, and the refusals.
+# the wired facts -v reports, the place the wire gives without a Wi-Fi
+# one (gateway MAC, lagg or bond port, route interface), and the refusals.
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "$0")/lib.sh"
 
@@ -106,6 +107,47 @@ unset ROUTE_OUTPUT
 wai -v
 check_in "$err" "wire: if=none ip=none port=none" "-v, no default route: none"
 
+# The wire, once the Wi-Fi gives no place: net0 a lagg on its dock0
+# port, the gateway's MAC in the ARP table (recorded, real).
+sed 's/status: associated/status: no carrier/' "$data/ifconfig-wlan0.txt" \
+    > "$IFCONFIG_DIR/wlan0"
+sed 's/laggport: wlan0 flags=4<ACTIVE>/laggport: wlan0 flags=0<>\
+	laggport: dock0 flags=4<ACTIVE>/' \
+    "$data/ifconfig-net0-lagg.txt" > "$IFCONFIG_DIR/net0"
+ROUTE_OUTPUT=$(cat "$data/route-get-default.txt")
+ARP_OUTPUT=$(cat "$data/arp-gateway.txt")
+export ROUTE_OUTPUT ARP_OUTPUT ARP_LOG="$tmp/arp.log"
+: > "$ARP_LOG"
+cp -- "$conf" "$tmp/wifi-only"
+printf '%s\n' 'shop  gateway 64:9D:99:B1:4D:67' 'dock  interface dock0' \
+    'lag   interface net0' 'quote ssid gateway rezo' >> "$conf"
+wai -v
+check_rc 0 "wire: the gateway's MAC known: exit 0"
+check_eq "$out" shop "wire: the gateway's MAC gives the place, case aside"
+check_in "$(cat "$ARP_LOG")" "-n 192.168.1.254" "wire: arp asked for the gateway"
+check_in "$err" "gateway=192.168.1.254 mac=64:9d:99:b1:4d:67" \
+    "wire, -v: the gateway and its MAC"
+check_in "$err" "wire: gateway 192.168.1.254 at 64:9d:99:b1:4d:67: shop" \
+    "wire, -v: what the place rests on"
+unset ARP_OUTPUT
+wai
+check_eq "$out" dock "wire, no ARP entry: the active lagg port"
+sed '/^dock /d' "$conf" > "$conf.new" && mv -- "$conf.new" "$conf"
+wai
+check_eq "$out" lag "wire, the port not configured: the route's interface"
+cp -- "$tmp/wifi-only" "$conf"
+wai
+check_rc 1 "wire, nothing configured for it: exit 1"
+check_eq "$out" unknown "wire, nothing configured for it: unknown"
+printf 'quote ssid gateway rezo\n' >> "$conf"
+ssid 'gateway rezo'
+wai
+check_eq "$out" quote "ssid names an SSID that starts with a keyword"
+cp -- "$tmp/wifi-only" "$conf"
+cat -- "$data/ifconfig-wlan0.txt" > "$IFCONFIG_DIR/wlan0"
+cat -- "$data/ifconfig-net0-lagg.txt" > "$IFCONFIG_DIR/net0"
+unset ROUTE_OUTPUT
+
 # Linux: wlp2s0 is wireless, eth0 is not.
 export FAKE_UNAME=Linux
 mkdir -p "$SYSFS/class/net/wlp2s0/wireless" "$SYSFS/class/net/eth0"
@@ -135,10 +177,17 @@ export IP_OUTPUT='192.0.2.1 via 192.168.1.254 dev bond0 src 192.168.1.20 uid 100
 mkdir -p "$SYSFS/class/net/bond0/bonding"
 printf 'eth0\n' > "$SYSFS/class/net/bond0/bonding/active_slave"
 wai -v
-unset IP_OUTPUT
 check_in "$err" "wire: if=bond0 ip=192.168.1.20 port=eth0" \
     "-v, Linux: the route's interface, source address and active bond port"
 check_in "$(cat "$IP_LOG")" "-4 route get" "-v, Linux: ip asked for a route"
+export IP_NEIGH_OUTPUT='192.168.1.254 dev bond0 lladdr 64:9d:99:b1:4d:67 REACHABLE'
+printf 'office gateway 64:9d:99:b1:4d:67\n' >> "$conf"
+rm -f -- "$IW_DIR/wlp2s0"
+wai -v
+check_eq "$out" office "Linux, wire: the gateway's MAC from ip neigh"
+check_in "$(cat "$IP_LOG")" "neigh show 192.168.1.254" "Linux, wire: ip neigh asked"
+unset IP_OUTPUT IP_NEIGH_OUTPUT
+sed '/^office /d' "$conf" > "$conf.new" && mv -- "$conf.new" "$conf"
 
 # Without iw: wpa_cli.  The tool appends /sbin, /usr/sbin and
 # /usr/local/bin to PATH, so an iw there cannot be hidden from it.

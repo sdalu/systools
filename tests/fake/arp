@@ -1,0 +1,6 @@
+#!/bin/sh
+# arp: logs its arguments to $ARP_LOG and prints $ARP_OUTPUT, or exits
+# with $ARP_EXIT.
+printf '%s\n' "$*" >> "$ARP_LOG"
+[ -z "${ARP_EXIT-}" ] || exit "$ARP_EXIT"
+[ -z "${ARP_OUTPUT-}" ] || printf '%s\n' "$ARP_OUTPUT"

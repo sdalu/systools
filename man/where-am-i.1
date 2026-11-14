@@ -3,7 +3,7 @@
 .Os
 .Sh NAME
 .Nm where-am-i
-.Nd name the place this machine is at, from the Wi-Fi it is on
+.Nd name the place this machine is at, from the network it is on
 .Sh SYNOPSIS
 .Nm
 .Op Fl qv
@@ -36,19 +36,43 @@ else with
 An SSID is trusted only while the interface is associated: a known
 network out of range is not a place.
 .Pp
-The configuration has one line per network, the place first, then the
-SSID, which is the rest of the line, spaces included but trailing
-blanks dropped:
+When the Wi-Fi gives no place \(em none associated, as when a dock's
+interface takes over and the Wi-Fi is turned off, or an SSID not
+configured \(em the wire decides.
+First the MAC address of the default gateway, from
+.Xr arp 8
+on
+.Fx ,
+from
+.Ql ip neigh
+on Linux; then the interface in use: the active port of a
+.Xr lagg 4
+on
+.Fx
+or of a bond on Linux, then the interface the default route leaves by.
+.Pp
+The configuration has one line per network, the place first.
+Then comes the SSID, which is the rest of the line, spaces included
+but trailing blanks dropped; or
+.Ql gateway
+and a MAC address, matched without regard to case; or
+.Ql interface
+and an interface name.
+An SSID that starts with one of those words is written after
+.Ql ssid :
 .Bd -literal -offset indent
 # place  ssid
 home     rezo_zero
 work     eduroam
+home     gateway   64:9d:99:b1:4d:67
+home     interface dock0
+other    ssid      gateway lounge
 .Ed
 .Pp
 Blank lines, and lines whose first non-blank character is
 .Ql # ,
 are ignored.
-The first line naming the SSID decides.
+The first line naming the network decides.
 Without a configuration, every place is unknown.
 .Sh OPTIONS
 .Bl -tag -width "-i interface"
@@ -65,11 +89,12 @@ Quiet: print nothing, and answer with the exit status only.
 Say on stderr what the answer rests on: each interface asked, the SSID
 it is associated with and the place it gives, whether a configuration
 was found, and the wired facts: the interface the default route leaves
-by, its IPv4 address, and, for a
+by, its IPv4 address, for a
 .Xr lagg 4
 on
 .Fx
-or a bond on Linux, its active port.
+or a bond on Linux its active port, and the default gateway with its
+MAC address; and which of them gave the place, when the wire did.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width XDG_CONFIG_HOME
@@ -123,14 +148,18 @@ Why the answer is what it is:
 $ where-am-i -v -i wlan0
 .Ed
 .Sh SEE ALSO
+.Xr lagg 4 ,
+.Xr arp 8 ,
 .Xr ifconfig 8 ,
+.Xr ip 8 ,
 .Xr iw 8 ,
 .Xr wpa_cli 8
 .Sh CAVEATS
-A place is known by its SSID alone, and an SSID is not unique: any
-network named like the one at home is home.
+An SSID is not unique: any network named like the one at home is home.
+The Wi-Fi, when it gives a place, is believed before the wire.
 .Pp
-The wired facts
-.Fl v
-reports are gathered for rules not yet written; no answer rests on
-them.
+A gateway's MAC is read from the ARP table, not asked for: an entry
+that has expired gives no place, though the gateway, in use as it is,
+is seldom long out of it.
+An interface names the place its dock stays at, not where it is
+carried.

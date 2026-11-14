@@ -279,6 +279,17 @@ by the user's decision, and are not dead code to prune. `-v` reports
 the wired facts so they are exercised; the outside view is not fetched
 until a rule needs it, since it is a request to a third party.
 
+The wired rules came when a dock began to turn the Wi-Fi off: with no
+SSID every place was unknown. Two keys, both the user's choice. The
+gateway's MAC names the network itself, whichever port reaches it; the
+interface (a lagg's active port, else the route's) names a dock that
+stays in one place, and so also a jack the gateway's MAC cannot tell
+apart. The subnet was rejected: 192.168.1.0/24 is every router's
+default. The MAC is read from the ARP table rather than probed for, so
+the tool sends nothing on the network. A line's kind is its second
+word, so the existing `place ssid` lines read as before; `ssid` is
+there for the SSID that starts with a keyword.
+
 
 ## default-gateway: the route in use
 

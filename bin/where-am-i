@@ -1,5 +1,5 @@
 #!/bin/sh
-# where-am-i — tell where this machine is, from the Wi-Fi it is on
+# where-am-i — tell where this machine is, from the network it is on
 # usage: where-am-i [-q] [-v] [-c file] [-i interface]
 #
 # Prints a place name -- home, work, whatever the configuration calls
@@ -9,17 +9,23 @@
 # directory in /sys/class/net, asked with iw(8), else wpa_cli(8).  -i
 # names the interface instead.  $SYSFS (default /sys) moves the sysfs
 # root.  An SSID is trusted only while associated: a known network out
-# of range is not a place.
+# of range is not a place.  Without one -- Wi-Fi off while docked, say --
+# the wire decides: the MAC of the default gateway (arp(8), ip neigh),
+# else the interface in use, the active port of a lagg or bond, else the
+# one the default route leaves by.
 #
 # The configuration, -c, else $WHERE_AM_I_CONFIG, else
 # ${XDG_CONFIG_HOME:-~/.config}/where-am-i, has one line per network:
 #     home  rezo_zero
 #     work  eduroam
-# the place first, then the SSID, the rest of the line, spaces and all;
-# # starts a comment line.  Without one, every place is unknown.
+#     home  gateway   64:9d:99:b1:4d:67
+#     home  interface dock0
+# the place first, then the SSID, the rest of the line, spaces and all,
+# or "gateway" or "interface" and its value; "ssid" before an SSID that
+# starts with one of those words.  # starts a comment line.  Without a
+# configuration, every place is unknown.
 #
-# Facts for rules to come -- the wired side, and the outside view -- are
-# gathered by wired_facts and external_view below; -v reports the first.
+# The outside view is gathered by external_view below, for rules to come.
 # Exit status: 0 the place is known, 1 unknown, 2 usage error.
 # 'local' is not POSIX, but every shell this runs under has it
 # shellcheck disable=SC3043
@@ -38,7 +44,7 @@ usage() {
     printf 'usage: %s [-q] [-v] [-c file] [-i interface]\n' "$prog"
     printf '  -q            quiet: the exit status only\n'
     printf '  -v            say on stderr what the answer rests on\n'
-    printf '  -c file       the SSID-to-place configuration\n'
+    printf '  -c file       the network-to-place configuration\n'
     printf '  -i interface  the wireless interface to ask\n'
 }
 
@@ -98,40 +104,63 @@ associated_ssid() {
     printf '%s\n' "$ssid"
 }
 
-# place_for SSID — the place the configuration gives SSID, else unknown
+# place_for KIND VALUE — the place the configuration gives VALUE, a
+# network of KIND (ssid, gateway or interface), else unknown.  A line
+# names its kind by its second word; without one, the rest of it is an
+# SSID.  Gateway MACs compare without regard to case.
 place_for() {
     local place=
     if [ -r "$config_file" ]; then
-        place=$(WHERE_SSID=$1 awk '
-            /^[[:space:]]*(#|$)/ { next }
+        place=$(WHERE_KIND=$1 WHERE_VALUE=$2 awk '
+            /^[ \t]*(#|$)/ { next }
             {
                 place = $1
-                ssid = $0
-                sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "", ssid)
-                sub(/[[:space:]]+$/, "", ssid)
-                if (ssid == ENVIRON["WHERE_SSID"]) { print place; exit }
+                kind = "ssid"
+                value = $0
+                sub(/^[ \t]*[^ \t]+[ \t]+/, "", value)
+                if ($2 == "ssid" || $2 == "gateway" || $2 == "interface") {
+                    kind = $2
+                    sub(/^[^ \t]+[ \t]+/, "", value)
+                }
+                sub(/[ \t]+$/, "", value)
+                want = ENVIRON["WHERE_VALUE"]
+                if (kind == "gateway") {
+                    value = tolower(value)
+                    want = tolower(want)
+                }
+                if (kind == ENVIRON["WHERE_KIND"] && value == want) {
+                    print place
+                    exit
+                }
             }' "$config_file")
     fi
     printf '%s\n' "${place:-unknown}"
 }
 
 # wired_facts — the interface the default route leaves by, its IPv4
-# address and, for a lagg (FreeBSD) or a bond (Linux), its active port:
-# for a rule on the home subnet or the port in use.  Sets wire_if,
-# wire_ip and wire_port, each empty when unknown.
+# address, for a lagg (FreeBSD) or a bond (Linux) its active port, and
+# the default gateway with its MAC address from the ARP table.  Sets
+# wire_if, wire_ip, wire_port, wire_gw and wire_mac, each empty when
+# unknown.
 wired_facts() {
     local out
-    wire_if='' wire_ip='' wire_port=''
+    wire_if='' wire_ip='' wire_port='' wire_gw='' wire_mac=''
     case $os in
     FreeBSD)
         out=$(route -n get default 2> /dev/null) || out=
         wire_if=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*interface: //p')
+        wire_gw=$(printf '%s\n' "$out" |
+            sed -n 's/^[[:space:]]*gateway: \([0-9.]*\)$/\1/p')
         [ -n "$wire_if" ] || return 0
         out=$(ifconfig "$wire_if" 2> /dev/null) || out=
         wire_ip=$(printf '%s\n' "$out" |
             sed -n 's/^[[:space:]]*inet \([0-9.]*\) .*/\1/p' | head -n 1)
         wire_port=$(printf '%s\n' "$out" |
             awk '$1 == "laggport:" && /ACTIVE/ { print $2; exit }')
+        [ -n "$wire_gw" ] || return 0
+        out=$(arp -n "$wire_gw" 2> /dev/null) || out=
+        wire_mac=$(printf '%s\n' "$out" |
+            sed -n 's/.* at \([0-9a-fA-F:]*\) on .*/\1/p' | head -n 1)
         ;;
     Linux)
         out=$(ip -4 route get 192.0.2.1 2> /dev/null) || out=
@@ -139,12 +168,44 @@ wired_facts() {
             sed -n 's/.* dev \([^[:space:]]*\).*/\1/p' | head -n 1)
         wire_ip=$(printf '%s\n' "$out" |
             sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+        wire_gw=$(printf '%s\n' "$out" |
+            sed -n 's/.* via \([0-9.]*\).*/\1/p' | head -n 1)
         [ -n "$wire_if" ] || return 0
         if [ -r "$SYSFS/class/net/$wire_if/bonding/active_slave" ]; then
             wire_port=$(cat -- "$SYSFS/class/net/$wire_if/bonding/active_slave")
         fi
+        [ -n "$wire_gw" ] || return 0
+        out=$(ip neigh show "$wire_gw" 2> /dev/null) || out=
+        wire_mac=$(printf '%s\n' "$out" |
+            sed -n 's/.* lladdr \([0-9a-fA-F:]*\).*/\1/p' | head -n 1)
         ;;
     esac
+}
+
+# wired_place — the place for the wire, once the Wi-Fi gave none: the
+# gateway's MAC first, as it names the network itself; then the active
+# port of the lagg or bond, then the route's interface, as a dock's
+# interface names where that dock stays.
+wired_place() {
+    local dev place
+    if [ -n "$wire_mac" ]; then
+        place=$(place_for gateway "$wire_mac")
+        if [ "$place" != unknown ]; then
+            log "wire: gateway $wire_gw at $wire_mac: $place"
+            printf '%s\n' "$place"
+            return
+        fi
+    fi
+    for dev in "$wire_port" "$wire_if"; do
+        [ -n "$dev" ] || continue
+        place=$(place_for interface "$dev")
+        if [ "$place" != unknown ]; then
+            log "wire: interface $dev: $place"
+            printf '%s\n' "$place"
+            return
+        fi
+    done
+    printf 'unknown\n'
 }
 
 # external_view — how the outside sees this machine, from Mullvad's
@@ -195,15 +256,18 @@ esac
 where=unknown
 for dev in $(wireless_interfaces); do
     if ssid=$(associated_ssid "$dev"); then
-        where=$(place_for "$ssid")
+        where=$(place_for ssid "$ssid")
         log "wifi: $dev associated with ssid $ssid: $where"
         break
     fi
     log "wifi: $dev not associated"
 done
-if [ -n "$verbose" ]; then
+if [ "$where" = unknown ] || [ -n "$verbose" ]; then
     wired_facts
-    log "wire: if=${wire_if:-none} ip=${wire_ip:-none} port=${wire_port:-none}"
+    log "wire: if=${wire_if:-none} ip=${wire_ip:-none}" \
+        "port=${wire_port:-none} gateway=${wire_gw:-none}" \
+        "mac=${wire_mac:-none}"
+    [ "$where" != unknown ] || where=$(wired_place)
 fi
 log "location: $where"
 

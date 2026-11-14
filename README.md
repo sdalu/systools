@@ -30,7 +30,7 @@ there is nothing to build.
 | `vocalise` | speak text: OVHcloud's Riva voices, or piper and espeak-ng locally, to a file or to the speakers | `curl` for Riva; `piper` or `espeak-ng` offline; `ffmpeg` (or `lame`, `oggenc`, `opusenc`, `flac`) for anything but WAV |
 | `vorbis-edit` | edit the comments of an Ogg Vorbis file in `$VISUAL`, written back only when changed | `vorbiscomment` (vorbis-tools) |
 | `vpn-status` | list the VPN tunnels that are up, one word each, marking a WireGuard tunnel that no longer answers; `-p` for polybar | `ifconfig` (FreeBSD) or sysfs (Linux), `wg` for WireGuard |
-| `where-am-i` | name the place this machine is at -- home, work, whatever the configuration says -- from the SSID of the Wi-Fi it is associated with; `unknown` otherwise | `ifconfig` (FreeBSD); `iw`, else `wpa_cli` (Linux) |
+| `where-am-i` | name the place this machine is at -- home, work, whatever the configuration says -- from the SSID of the Wi-Fi it is associated with, else the default gateway's MAC or the interface in use; `unknown` otherwise | `ifconfig`, `route`, `arp` (FreeBSD); `iw`, else `wpa_cli`, and `ip` (Linux) |
 | `with-gnu-make` | run a command with GNU make exposed as `make`, and `cc` as `gcc` where there is none | `gmake` |
 | `zfs-prune-snapshots` | destroy all but the newest N snapshots of datasets | `zfs` |
 | `zfs-snapshot` | take today's dated snapshot of a dataset and expire old ones; meant to run once a day | `zfs` |
@@ -86,7 +86,7 @@ package on Linux); it lints the man pages, holds each page's options to
 its tool's `getopts`, and checks that the functions
 `transcribe` and `vocalise` share are still the same in both. `make
 tests` runs every tool against stand-ins in `tests/fake/` for `zfs`,
-`curl`, `fetch`, `gs`, `ip`, `route`, `ssh`, `sysctl`, `ifconfig`, `xrandr`,
+`curl`, `fetch`, `gs`, `ip`, `route`, `arp`, `ssh`, `sysctl`, `ifconfig`, `xrandr`,
 `qrencode`, `wg`, `ps`, `pdftoppm`, `magick`, `cjpeg`, `ffmpeg`,
 `ffprobe`, `espeak-ng`, `piper`, `picom`, `pgrep`, `pkill`, `glxinfo`,
 `maim`, `xdotool`, `xclip`, `notify-send`, `rofi`, `vorbiscomment`,
@@ -131,10 +131,12 @@ line per check.
 - `term-title` knows terminals by `TERM`; one outside its list is
   refused unless `-T` names the sequences to send. Restoring a title
   needs the terminal's title stack, which screen and tmux lack.
-- `where-am-i` knows a place by its SSID alone, and an SSID is not
-  unique: any network named like the one at home is home. The wired
-  facts `-v` reports and the outside view of `external_view` are
-  gathered for rules not yet written; no answer rests on them.
+- `where-am-i` trusts an SSID, and an SSID is not unique: any network
+  named like the one at home is home. A gateway's MAC is read from the
+  ARP table, not asked for, so an expired entry gives no place; an
+  interface names where its dock stays, not where it is carried. The
+  outside view of `external_view` is gathered for rules not yet
+  written; no answer rests on it.
 - `mullvad-relays` reads the list through Mullvad's website API
   (`/www/relays/all/`), which is public but undocumented, so a change
   to its fields goes unannounced. Matching ignores case for ASCII
