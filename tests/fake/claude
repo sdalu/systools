@@ -1,0 +1,12 @@
+#!/bin/sh
+# claude: logs the directory it runs in, then each argument on a line of
+# its own, to $CLAUDE_LOG; runs $CLAUDE_SLEEP seconds, if set, and exits
+# with $CLAUDE_EXIT.
+{
+    printf 'cwd %s\n' "$(pwd -P)"
+    for arg; do
+        printf 'arg %s\n' "$arg"
+    done
+} >> "${CLAUDE_LOG:-/dev/null}"
+[ -z "${CLAUDE_SLEEP-}" ] || sleep "$CLAUDE_SLEEP"
+exit "${CLAUDE_EXIT:-0}"

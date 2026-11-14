@@ -1,0 +1,635 @@
+#!/bin/sh
+# claude-session: the table read, '~' expanded; the session named or
+# found from the current directory, the deepest when they nest; the
+# newest conversation titled with its name resumed, by id; a running
+# session, an unknown name, a missing directory and a bad table refused
+# with claude never started; without a name, the session inferred from
+# CLAUDE.md or a git repository, the table overriding it, and nothing
+# written; a name found in the table, among the running sessions or in
+# the conversations; a running session's specialised NAME:LOCAL, asked
+# for or named; -- ending the name; a name found under the roots, ambiguous there,
+# or found approximately and confirmed; -l, -n and the arguments passed on.
+# shellcheck source=tests/lib.sh
+. "$(dirname -- "$0")/lib.sh"
+
+root=$(cd -- "$tmp" && pwd -P)
+export XDG_RUNTIME_DIR="$root/run" \
+    CLAUDE_SESSION_ROOTS="$root/repos1:~/repos2"
+export HOME="$root/home" CLAUDE_CONFIG_DIR="$root/claude" \
+    CLAUDE_SESSIONS="$root/sessions" CLAUDE_LOG="$root/claude.log"
+mkdir -p "$HOME/alpha/src" "$HOME/beta" "$HOME/beta/inner" "$root/elsewhere" \
+    "$CLAUDE_CONFIG_DIR/sessions"
+cat > "$CLAUDE_SESSIONS" << 'EOF'
+# NAME   DIR
+Alpha    ~/alpha
+Beta     ~/beta     # a comment after the line
+
+Inner    ~/beta/inner
+Gone     ~/gone
+EOF
+
+# conv ID DIR TITLE... — conversation ID of DIR, titled each TITLE in
+# turn, with a user message, in DIR, quoting the last that must not count.
+conv() {
+    id=$1
+    cwd=$2
+    project=$CLAUDE_CONFIG_DIR/projects/$(printf '%s\n' "$2" |
+        sed 's/[^A-Za-z0-9]/-/g')
+    mkdir -p "$project"
+    shift 2
+    : > "$project/$id.jsonl"
+    for title; do
+        printf '{"type":"user","cwd":"%s","message":"\\"customTitle\\":\\"%s\\""}\n' \
+            "$cwd" "$title" >> "$project/$id.jsonl"
+        printf '{"type":"custom-title","customTitle":"%s","sessionId":"%s"}\n' \
+            "$title" "$id" >> "$project/$id.jsonl"
+    done
+}
+conv a-old "$HOME/alpha" Alpha
+touch -t 202601010000 "$CLAUDE_CONFIG_DIR/projects/"*"-alpha/a-old.jsonl"
+conv a-new "$HOME/alpha" Alpha
+touch -t 202602010000 "$CLAUDE_CONFIG_DIR/projects/"*"-alpha/a-new.jsonl"
+conv a-renamed "$HOME/alpha" Alpha Other
+touch -t 202603010000 "$CLAUDE_CONFIG_DIR/projects/"*"-alpha/a-renamed.jsonl"
+conv a-other "$HOME/alpha" Other
+touch -t 202604010000 "$CLAUDE_CONFIG_DIR/projects/"*"-alpha/a-other.jsonl"
+
+# registry PID NAME [DIR] — a session registered as running under NAME,
+# in DIR or HOME; with no final newline, as Claude Code writes it.
+registry() {
+    printf '{"pid":%s,"cwd":"%s","name":"%s","status":"idle"}' \
+        "$1" "${3:-$HOME}" "$2" > "$CLAUDE_CONFIG_DIR/sessions/$1.json"
+}
+sh -c 'exit 0' &
+dead=$!
+wait "$dead"
+registry "$dead" Alpha
+
+cs() {
+    : > "$CLAUDE_LOG"
+    run claude-session "$@"
+}
+args() {
+    sed -n 's/^arg //p' "$CLAUDE_LOG"
+}
+
+cs Alpha --model opus
+check_rc 0 "a name: exit 0"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/alpha" \
+    "a name: claude runs in its directory, '~' expanded"
+check_eq "$(args | sed -n '1,4p')" "--resume
+a-new
+-n
+Alpha" "a name: resumes the newest conversation still titled with it, by id"
+check_eq "$(args | tail -n 2)" "--model
+opus" "arguments after the name go to claude"
+prompt=$(sed -n '/^arg --append-system-prompt$/,$p' "$CLAUDE_LOG" | sed 1d)
+check_in "$prompt" "session Alpha, the owner of $HOME/alpha." \
+    "the prompt: the directory it owns"
+check_in "$prompt" "Beta                 $HOME/beta" \
+    "the prompt: the other sessions and their directories"
+check_not_in "$prompt" "Alpha    " "the prompt: not itself among the others"
+check_in "$prompt" "Never edit files in their directories: send the owning session a message instead, by SendMessage to its name." \
+    "the prompt: keep out of them, and how to reach their owners"
+check_not_in "$prompt" "Coordinate with" "the main session: not told to coordinate"
+
+cs Beta
+check_rc 0 "no conversation: exit 0"
+check_eq "$(args | sed -n '1,3p')" "-n
+Beta
+--append-system-prompt" "no conversation titled with it: a new one, named"
+
+cd "$HOME/alpha/src" || exit 1
+cs
+check_rc 0 "no name, inside a directory of the table: exit 0"
+check_eq "$(args | sed -n 4p)" Alpha \
+    "no name: the session whose directory holds this one"
+cd "$HOME/beta/inner" || exit 1
+cs
+check_eq "$(args | sed -n 2p)" Inner "no name: the deepest when two nest"
+cd "$root/elsewhere" || exit 1
+cs
+check_rc 1 "no name, outside the table: exit 1"
+check_in "$err" "no session for $root/elsewhere: no CLAUDE.md naming one, no git repository, no line in $CLAUDE_SESSIONS" \
+    "no name, outside the table, git and CLAUDE.md: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "no name, outside the table: no claude"
+cd "$top" || exit 1
+
+registry "$$" Alpha
+cs Alpha < /dev/null
+check_rc 3 "already running, no answer: exit 3"
+check_in "$err" "[a]bort, or [s]tart a specialised session Alpha:LOCAL
+(or type its LOCAL name)? " \
+    "already running: asks"
+check_in "$err" "Alpha is already running, pid $$" "already running: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "already running: no second claude"
+printf 'a\n' > "$root/answer"
+cs Alpha < "$root/answer"
+check_rc 3 "already running, aborted: exit 3"
+check_eq "$(cat "$CLAUDE_LOG")" "" "already running, aborted: no claude"
+printf 's\nfix\n' > "$root/answer"
+cs Alpha < "$root/answer"
+check_rc 0 "already running, specialised: exit 0"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/alpha" \
+    "specialised: in the directory of the session it specialises"
+check_eq "$(args | sed -n '1,2p')" "-n
+Alpha:fix" "specialised: named NAME:LOCAL, a new conversation"
+prompt=$(sed -n '/^arg --append-system-prompt$/,$p' "$CLAUDE_LOG" | sed 1d)
+check_in "$prompt" "session Alpha:fix, a specialised session working in" \
+    "specialised: the prompt says what it is"
+check_in "$prompt" 'Coordinate with Alpha by the SendMessage tool, to: "Alpha"' \
+    "specialised: the prompt names the tool and the address"
+check_in "$prompt" "ListAgents shows whether it is running, and when it is not, tell the user instead" \
+    "specialised: the prompt says what to do when the main session is not running"
+check_in "$prompt" "Before your first change, send it one message: that you are Alpha:fix, and what you were asked to do." \
+    "specialised: the prompt asks it to introduce itself"
+check_in "$prompt" "Message it before a change that touches its work." \
+    "specialised: the prompt asks for word before a change to its work"
+check_in "$prompt" "When you finish, tell it what you changed and what you left undone." \
+    "specialised: the prompt asks for a report at the end"
+check_not_in "$prompt" "Alpha                " \
+    "specialised: its main session is not among the others"
+printf 'FooBar\n' > "$root/answer"
+cs Alpha < "$root/answer"
+check_rc 0 "already running, a local name answered at once: exit 0"
+check_eq "$(args | sed -n 2p)" Alpha:FooBar \
+    "a local name answered at once: the specialised session, no second question"
+check_not_in "$err" "Local name:" "a local name answered at once: not asked again"
+printf 's\nno/way\n' > "$root/answer"
+cs Alpha < "$root/answer"
+check_rc 1 "a bad local name: exit 1"
+check_in "$err" "a local name is letters" "a bad local name: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "a bad local name: no claude"
+printf 's\n\n' > "$root/answer"
+cs Alpha < "$root/answer"
+check_rc 1 "an empty local name: exit 1"
+check_eq "$(cat "$CLAUDE_LOG")" "" "an empty local name: no claude"
+conv a-fix "$HOME/alpha" Alpha:fix
+cs Alpha:fix < /dev/null
+check_rc 0 "NAME:LOCAL: exit 0, nothing asked"
+check_eq "$(args | sed -n '1,4p')" "--resume
+a-fix
+-n
+Alpha:fix" "NAME:LOCAL: resumes the specialised session's own conversation"
+cs Alpha:fix --model opus < /dev/null
+check_eq "$(args | tail -n 2)" "--model
+opus" "NAME:LOCAL: the arguments after it go to claude"
+cd "$HOME/alpha/src" || exit 1
+cs :fix < /dev/null
+check_eq "$(args | sed -n 4p)" Alpha:fix \
+    ":LOCAL: specialises the session of the current directory"
+cd "$HOME/beta" || exit 1
+cs -- "fix the tests" < /dev/null
+check_rc 0 "--: exit 0"
+check_eq "$(args | sed -n 2p)" Beta "--: the session of the current directory"
+check_eq "$(args | tail -n 1)" "fix the tests" "--: a prompt goes to claude"
+cs -n -- Alpha < /dev/null
+check_in "$out" "'-n' 'Beta'" "-n then --: a name after it is no session"
+check_in "$out" "'Alpha'" "-n then --: it goes to claude"
+cd "$top" || exit 1
+printf 'Beta ~/alpha\n' > "$root/--"
+cd "$root" || exit 1
+cs -n -bf -- Beta < /dev/null
+check_in "$out" "cd '$HOME/alpha' && claude '-n' 'Beta'" \
+    "-bf --: a table named --, not the end of the options"
+cd "$top" || exit 1
+cs -s Beta
+check_rc 2 "-s: no longer an option"
+cs Alpha: < /dev/null
+check_rc 1 "NAME: with no local name: exit 1"
+check_in "$err" "no local name after the colon" "NAME: with no local name: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "NAME: with no local name: no claude"
+registry "$$" Alpha:fix
+cs Alpha:fix < /dev/null
+check_rc 3 "a specialised session already running: exit 3"
+check_in "$err" "Alpha:fix is already running" \
+    "a specialised session already running: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" \
+    "a specialised session already running: no claude"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+
+# No line in the table: the session inferred, the table left alone.
+mkdir -p "$HOME/My-Repo/.git" "$HOME/My-Repo/sub" "$HOME/thermidor_planner/.git"
+table_before=$(cat "$CLAUDE_SESSIONS")
+cd "$HOME/My-Repo/sub" || exit 1
+cs
+check_rc 0 "a git repository not in the table: exit 0"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/My-Repo" \
+    "a git repository: claude runs at its top"
+check_eq "$(args | sed -n 2p)" MyRepo \
+    "a git repository: named after it in PascalCase"
+check_eq "$(cat "$CLAUDE_SESSIONS")" "$table_before" \
+    "a git repository: nothing written to the table"
+cd "$HOME/thermidor_planner" || exit 1
+cs -n
+check_in "$out" "'-n' 'ThermidorPlanner'" "an underscore in PascalCase"
+printf 'Planner ~/thermidor_planner\n' > "$root/override"
+cs -n -f "$root/override"
+check_in "$out" "'-n' 'Planner'" "a table line for the same directory overrides"
+printf 'ThermidorPlanner ~/beta\n' > "$root/taken"
+cs -f "$root/taken"
+check_rc 1 "an inferred name the table gives elsewhere: exit 1"
+check_in "$err" "ThermidorPlanner names $HOME/beta in $root/taken" \
+    "an inferred name the table gives elsewhere: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" \
+    "an inferred name the table gives elsewhere: no claude"
+cd "$top" || exit 1
+
+cs Nobody
+check_rc 1 "an unknown name: exit 1"
+check_in "$err" "no session Nobody: not in" "an unknown name: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "an unknown name: no claude"
+cs Gone
+check_rc 1 "a missing directory: exit 1"
+check_in "$err" "no such directory" "a missing directory: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "a missing directory: no claude"
+
+cs -n Alpha
+check_rc 0 "-n: exit 0"
+check_in "$out" "cd '$HOME/alpha' && claude '--resume' 'a-new' '-n' 'Alpha'" \
+    "-n: prints the command"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-n: claude not run"
+
+cs -l
+check_rc 0 "-l: exit 0"
+check_in "$out" "Alpha                $HOME/alpha" "-l: '~' expanded"
+check_in "$out" "resumes a-new" "-l: a session to resume, a dead one ignored"
+check_in "$out" "Beta" "-l: every session"
+check_in "$(printf '%s\n' "$out" | grep '^Beta')" " new" "-l: a new session"
+check_in "$out" "no such directory" "-l: a missing directory"
+registry "$$" Beta
+cs -l
+check_in "$(printf '%s\n' "$out" | grep '^Beta')" "running, pid $$" \
+    "-l: a running session"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+
+printf 'Alpha ~/alpha\nAlpha ~/beta\n' > "$root/twice"
+cs -f "$root/twice" Alpha
+check_rc 1 "a name given twice: exit 1"
+check_in "$err" "line 2: Alpha is already on line 1" "a name given twice: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "a name given twice: no claude"
+printf 'Alpha ~/alpha\nno/slash ~/beta\nLonely\n' > "$root/bad"
+cs -f "$root/bad" Alpha
+check_rc 1 "a malformed table: exit 1"
+check_in "$err" "line 2: wanted NAME DIR" "a bad name: refused"
+check_in "$err" "line 3: wanted NAME DIR" "a name without a directory: refused"
+check_eq "$(cat "$CLAUDE_LOG")" "" "a malformed table: no claude"
+printf 'Alpha ~/alpha\nAlso ~/alpha\n' > "$root/shared"
+cd "$HOME/alpha" || exit 1
+cs -f "$root/shared"
+check_rc 1 "no name, two sessions in the directory: exit 1"
+check_in "$err" "Alpha and Also share" "two sessions in the directory: said so"
+cd "$top" || exit 1
+cs -f "$root/shared" Also
+check_rc 0 "two sessions in a directory: a name picks one"
+check_eq "$(args | sed -n 2p)" Also "a shared directory, named: that session"
+cs -f "$root/none" Alpha
+check_rc 0 "a name not in the table: found from its conversation"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/alpha" \
+    "a name from its conversation: in the conversation's directory"
+if [ -e "$root/none" ]; then
+    fail "no table: none made"
+else
+    pass "no table: none made"
+fi
+mkdir -p "$root/roam"
+registry "$$" Roamer "$root/roam"
+registry "$PPID" Wanderer "$root/roam"
+cs -n -f "$root/none" Roamer:x
+check_in "$out" "cd '$root/roam'" "a name not in the table: found running"
+cs -f "$root/none" -l
+check_in "$(printf '%s\n' "$out" | grep '^Roamer')" "running, pid $$" \
+    "-l: a running session the table lacks"
+check_in "$(printf '%s\n' "$out" | grep '^Wanderer')" "running, pid $PPID" \
+    "-l: two running sessions the table lacks, a line each"
+cs -n Alpha
+check_in "$out" "Roamer               $root/roam" \
+    "the prompt: a running session the table lacks among the others"
+check_not_in "$out" "Alpha:fix" "the prompt: no specialised session among the others"
+printf '{"pid":%s,"cwd":"/x","name":"derived-1","nameSource":"derived"}\n' "$$" \
+    > "$CLAUDE_CONFIG_DIR/sessions/derived.json"
+cs -l
+check_not_in "$out" derived-1 "-l: a session with a name of its directory's, left out"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json" \
+    "$CLAUDE_CONFIG_DIR/sessions/$PPID.json" \
+    "$CLAUDE_CONFIG_DIR/sessions/derived.json"
+
+# A repository whose CLAUDE.md names its session: that name.
+mkdir -p "$root/named/.git" "$root/plain/.git" "$root/bare/.git"
+# shellcheck disable=SC2016  # literal backticks, as Markdown has them
+printf '# named\n\n- **Claude session:** `Planner` -- the owner\n' \
+    > "$root/named/CLAUDE.md"
+printf 'Claude session: Bare\nClaude session: Second\n' > "$root/bare/CLAUDE.md"
+printf '# plain\n\nThe session: here.\n' > "$root/plain/CLAUDE.md"
+cd "$root/named" || exit 1
+cs -n -f "$root/none"
+check_in "$out" "'-n' 'Planner'" \
+    "CLAUDE.md names the session, bold label, backticks: that name"
+cd "$root/bare" || exit 1
+cs -n -f "$root/none"
+check_in "$out" "'-n' 'Bare'" \
+    "CLAUDE.md names it bare, twice: the first"
+cd "$root/plain" || exit 1
+cs -n -f "$root/none"
+check_in "$out" "'-n' 'Plain'" \
+    "CLAUDE.md without the line: the directory's name in PascalCase"
+mkdir -p "$root/docs/x" "$root/mono/.git" "$root/mono/sub/x"
+printf 'Claude session: Docs\n' > "$root/docs/CLAUDE.md"
+printf 'Claude session: MonoSub\n' > "$root/mono/sub/CLAUDE.md"
+cd "$root/docs/x" || exit 1
+cs -n -f "$root/none"
+check_in "$out" "cd '$root/docs' && claude '-n' 'Docs'" \
+    "CLAUDE.md naming a session outside git: that directory's session"
+cd "$root/mono/sub/x" || exit 1
+cs -n -f "$root/none"
+check_in "$out" "cd '$root/mono/sub' && claude '-n' 'MonoSub'" \
+    "CLAUDE.md inside a repository: nearer than the repository"
+cd "$top" || exit 1
+
+# A session for a repository holding others: theirs are their own.
+mkdir -p "$root/outer/.git" "$root/outer/sub" "$root/outer/nested/.git/x" \
+    "$root/outer/nested/deep"
+printf 'Outer %s/outer\n' "$root" > "$root/outer.table"
+cd "$root/outer/sub" || exit 1
+cs -f "$root/outer.table"
+check_rc 0 "in a session's repository, no nearer one: exit 0"
+check_eq "$(args | sed -n 2p)" Outer "no nearer repository: that session"
+cd "$root/outer/nested/deep" || exit 1
+cs -n -f "$root/outer.table"
+check_in "$out" "'-n' 'Nested'" \
+    "a repository inside a session's directory: a session of its own"
+check_in "$out" "cd '$root/outer/nested'" \
+    "a repository inside a session's directory: started at its top"
+cd "$top" || exit 1
+printf 'Alpha ~/alpha\nAlpha %s/alpha\n' "$HOME" > "$root/repeated"
+cs -f "$root/repeated" Alpha
+check_rc 0 "a line repeated, '~' or not: not an error"
+
+# The session's lock, held while claude runs.
+locks=$XDG_RUNTIME_DIR/claude-session
+# gone NAME TEST — no lock left for NAME.
+gone() {
+    if [ -e "$locks/$1.lock" ]; then fail "$2"; else pass "$2"; fi
+}
+# bgs OUT ARG... — claude-session ARG... in the background; sets bg_pid.
+bgs() {
+    bg_out=$1
+    shift
+    # shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+    $SH "$top/bin/claude-session" "$@" > "$bg_out" 2>&1 < /dev/null &
+    bg_pid=$!
+}
+
+export CLAUDE_EXIT=3
+cs Beta
+unset CLAUDE_EXIT
+check_rc 3 "claude's exit status passed on"
+gone Beta "claude exited: the session's lock released"
+
+: > "$CLAUDE_LOG"
+export CLAUDE_SLEEP=2
+bgs "$root/b1.out" Beta
+unset CLAUDE_SLEEP
+sleep 1
+run claude-session Beta < /dev/null
+check_rc 3 "a session started by claude-session, not yet registered: refused, 3"
+check_in "$err" "Beta is already running, pid $bg_pid" \
+    "not yet registered: the running claude-session named"
+run claude-session -l
+check_in "$(printf '%s\n' "$out" | grep '^Beta')" "running, pid $bg_pid" \
+    "-l: a session running under claude-session"
+rc=0
+wait "$bg_pid" || rc=$?
+check_rc 0 "the first run: exit 0"
+check_eq "$(grep -c '^cwd ' "$CLAUDE_LOG")" 1 "only the first run started claude"
+gone Beta "the first run done: its lock released"
+
+: > "$CLAUDE_LOG"
+export CLAUDE_SLEEP=1
+bgs "$root/i1.out" Inner
+pid1=$bg_pid
+bgs "$root/i2.out" Inner
+unset CLAUDE_SLEEP
+rc1=0
+wait "$pid1" || rc1=$?
+rc2=0
+wait "$bg_pid" || rc2=$?
+rc="$rc1 $rc2"
+case $rc in
+"0 3" | "3 0") pass "two runs of a session at once: one starts, one is refused" ;;
+*) fail "two runs of a session at once: one starts, one is refused" ;;
+esac
+check_eq "$(grep -c '^arg Inner$' "$CLAUDE_LOG")" 1 \
+    "two runs of a session at once: one claude"
+check_in "$(cat "$root/i1.out" "$root/i2.out")" "Inner is already running" \
+    "two runs of a session at once: the refusal said so"
+gone Inner "two runs of a session at once: the lock released"
+
+mkdir -p "$locks/Beta.lock"
+printf '%s\n' "$dead" > "$locks/Beta.lock/pid"
+cs Beta
+check_rc 0 "a lock left by a dead run: taken over"
+check_eq "$(args | sed -n 2p)" Beta "a lock left by a dead run: the session started"
+gone Beta "a lock left by a dead run: released after"
+
+# Sessions under the roots, found by name.
+mkdir -p "$root/repos1/thermidor-planner/.git" "$root/repos1/named" \
+    "$root/repos1/plain" "$root/repos1/dup/.git" "$HOME/repos2/dup/.git" \
+    "$HOME/repos2/alpha/.git" "$HOME/Repos/zed/.git"
+printf 'Claude session: Foo\n' > "$root/repos1/named/CLAUDE.md"
+cs -n ThermidorPlanner
+check_rc 0 "a name under a root, never run: exit 0"
+check_in "$out" "cd '$root/repos1/thermidor-planner' && claude '-n' 'ThermidorPlanner'" \
+    "a name under a root: its directory"
+cs -n Foo
+check_in "$out" "cd '$root/repos1/named'" \
+    "a name a CLAUDE.md gives, no git: its directory"
+cs -n Alpha
+check_in "$out" "cd '$HOME/alpha'" "a name in the table and under a root: the table's"
+cs Dup
+check_rc 1 "a name two directories under the roots infer: exit 1"
+check_in "$err" "Dup is inferred for several directories" \
+    "a name two directories infer: said so"
+check_in "$err" "$HOME/repos2/dup" \
+    "a name two directories infer: both named, a '~' root expanded"
+check_eq "$(cat "$CLAUDE_LOG")" "" "a name two directories infer: no claude"
+cs -l
+check_in "$(printf '%s\n' "$out" | grep '^ThermidorPlanner')" \
+    "$root/repos1/thermidor-planner" "-l: a session under a root, never run"
+check_in "$(printf '%s\n' "$out" | grep '^ThermidorPlanner')" " new" \
+    "-l: a session under a root, new"
+check_eq "$(printf '%s\n' "$out" | grep -c '^Alpha ')" 1 \
+    "-l: a session in the table, not again for its name under a root"
+check_not_in "$out" Plain "-l: a directory under a root that is no session, left out"
+unset CLAUDE_SESSION_ROOTS
+cs -n Zed
+check_in "$out" "cd '$HOME/Repos/zed'" "no roots set: ~/Repos"
+export CLAUDE_SESSION_ROOTS="$root/repos1:~/repos2"
+
+# A name found nowhere: looked for within the names known.
+printf 'y\n' > "$root/answer"
+cs -n planner < "$root/answer"
+check_rc 0 "part of a name, confirmed: exit 0"
+check_in "$err" "Start ThermidorPlanner ($root/repos1/thermidor-planner)? [y/N]" \
+    "part of a name: asks"
+check_in "$out" "claude '-n' 'ThermidorPlanner'" "part of a name, confirmed: that session"
+printf 'n\n' > "$root/answer"
+cs planner < "$root/answer"
+check_rc 4 "part of a name, declined: exit 4"
+check_eq "$(cat "$CLAUDE_LOG")" "" "part of a name, declined: no claude"
+cs planner < /dev/null
+check_rc 4 "part of a name, no answer: exit 4"
+printf 'y\n' > "$root/answer"
+cs -n thermidorplanner:x < "$root/answer"
+check_in "$out" "claude '-n' 'ThermidorPlanner:x'" \
+    "a name in another case, specialised: the session, specialised"
+cs dup < /dev/null
+check_rc 4 "several sessions match: exit 4"
+check_in "$err" "dup matches several sessions:" "several sessions match: said so"
+check_in "$err" "$HOME/repos2/dup" "several sessions match: listed"
+check_eq "$(cat "$CLAUDE_LOG")" "" "several sessions match: no claude"
+
+# -b: nothing asked, a status instead.
+registry "$$" Alpha
+printf 's\nfix\n' > "$root/answer"
+cs -b Alpha < "$root/answer"
+check_rc 3 "-b, already running: exit 3"
+check_not_in "$err" "[a]bort" "-b, already running: nothing asked"
+check_in "$err" "Alpha is already running, pid $$" "-b, already running: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-b, already running: no claude"
+cs -b Alpha:fix2 < /dev/null
+check_rc 0 "-b, a specialised session named: started"
+check_eq "$(args | sed -n 2p)" Alpha:fix2 "-b, a specialised session named: that one"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+printf 'y\n' > "$root/answer"
+cs -b planner < "$root/answer"
+check_rc 4 "-b, part of a name: exit 4"
+check_not_in "$err" "[y/N]" "-b, part of a name: nothing asked"
+check_in "$err" "no session planner; the nearest is ThermidorPlanner ($root/repos1/thermidor-planner)" \
+    "-b, part of a name: the nearest named"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-b, part of a name: no claude"
+cs -b dup < /dev/null
+check_rc 4 "-b, several names match: exit 4"
+cs -b Nobody < /dev/null
+check_rc 1 "-b, no name matches: exit 1"
+cs -b -n ThermidorPlanner < /dev/null
+check_rc 0 "-b, an exact name: exit 0"
+
+# -t: the session in a tmux session of its name.
+export TMUX_LOG="$root/tmux.log" TMUX_SESSIONS="$root/tmux.sessions"
+: > "$TMUX_SESSIONS"
+unset TMUX
+tx() {
+    : > "$TMUX_LOG"
+    cs "$@"
+}
+export TMUX_RUN=1
+tx -t Beta
+unset TMUX_RUN
+check_rc 0 "-t, no tmux session: exit 0"
+check_in "$(cat "$TMUX_LOG")" "tmux [has-session] [-t] [=Beta]" \
+    "-t: looks for the tmux session, by its exact name"
+check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-A] " \
+    "-t, outside tmux: a new tmux session, attached"
+check_in "$(cat "$TMUX_LOG")" "[-s] [Beta] [-c] [$HOME/beta]" \
+    "-t: named after the session, in its directory"
+check_in "$(cat "$TMUX_LOG")" "[-e] [CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR]" \
+    "-t: CLAUDE_CONFIG_DIR, set by the caller, passed"
+check_in "$(cat "$TMUX_LOG")" "[-e] [XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR]" \
+    "-t: XDG_RUNTIME_DIR, where the locks are, passed"
+check_in "$(cat "$TMUX_LOG")" "[-e] [CLAUDE_SESSIONS=$CLAUDE_SESSIONS] [-e] [CLAUDE_SESSION_ROOTS=$CLAUDE_SESSION_ROOTS]" \
+    "-t: the variables read passed to tmux"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/beta" \
+    "-t: claude runs inside, in the session's directory"
+check_eq "$(args | sed -n '1,2p')" "-n
+Beta" "-t: claude runs inside, as the session"
+gone Beta "-t: the run inside held the lock, and released it"
+
+printf 'Beta\n' > "$TMUX_SESSIONS"
+tx -t Beta
+check_rc 0 "-t, the tmux session there: exit 0"
+check_in "$(cat "$TMUX_LOG")" "tmux [attach-session] [-t] [=Beta]" \
+    "-t, the tmux session there, outside tmux: attached to"
+check_not_in "$(cat "$TMUX_LOG")" "new-session" "-t, the tmux session there: none made"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-t, the tmux session there: no claude"
+registry "$$" Beta
+tx -t Beta < /dev/null
+check_rc 0 "-t, running in its tmux session: attached to, nothing asked"
+check_not_in "$err" "[a]bort" "-t, running in its tmux session: no question"
+export TMUX=/tmp/fake,1,0
+tx -t Beta
+unset TMUX
+check_in "$(cat "$TMUX_LOG")" "tmux [switch-client] [-t] [=Beta]" \
+    "-t, the tmux session there, inside tmux: switched to"
+: > "$TMUX_SESSIONS"
+tx -t -b Beta
+check_rc 3 "-t, running outside tmux, -b: exit 3"
+check_not_in "$(cat "$TMUX_LOG")" "new-session" \
+    "-t, running outside tmux: no tmux session made"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+
+export TMUX=/tmp/fake,1,0
+tx -t Beta
+unset TMUX
+check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-d] " \
+    "-t, inside tmux: the tmux session made detached"
+check_in "$(tail -n 1 "$TMUX_LOG")" "tmux [switch-client] [-t] [=Beta]" \
+    "-t, inside tmux: then switched to"
+
+tx -n -t Alpha:fix.x
+check_in "$out" "'-s' 'Alpha-fix_x'" \
+    "-t: ':' and '.' turned into '-' and '_' for tmux"
+check_in "$out" "'-b' 'Alpha:fix.x'" "-t: the run inside on the session's name, with -b"
+config=$CLAUDE_CONFIG_DIR
+unset CLAUDE_CONFIG_DIR
+tx -n -t Beta
+check_not_in "$out" "CLAUDE_CONFIG_DIR" \
+    "-t: CLAUDE_CONFIG_DIR, unset, not passed: Claude Code would look for its account elsewhere"
+export CLAUDE_CONFIG_DIR="$config"
+check_not_in "$(cat "$TMUX_LOG")" "new-session" "-n -t: no tmux session made"
+
+# -T: attached to the tmux session when there is one, else started here.
+printf 'Beta\n' > "$TMUX_SESSIONS"
+tx -T Beta
+check_rc 0 "-T, the tmux session there: exit 0"
+check_in "$(cat "$TMUX_LOG")" "tmux [attach-session] [-t] [=Beta]" \
+    "-T, the tmux session there: attached to"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-T, the tmux session there: no claude here"
+: > "$TMUX_SESSIONS"
+tx -T Beta
+check_rc 0 "-T, no tmux session: exit 0"
+check_not_in "$(cat "$TMUX_LOG")" "new-session" "-T, no tmux session: none made"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/beta" \
+    "-T, no tmux session: the session started here"
+check_eq "$(args | sed -n 2p)" Beta "-T, no tmux session: as itself"
+registry "$$" Beta
+tx -T -b Beta
+check_rc 3 "-T, running outside tmux, -b: exit 3"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+tx -T -t Beta
+check_rc 2 "-T and -t together: a usage error"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-T and -t together: no claude"
+tx -T -T -n Beta
+check_rc 0 "-T given twice: as once"
+
+cd "$HOME/beta" || exit 1
+export TMUX_RUN=1
+tx -t -- "do it"
+check_eq "$(args | sed -n 2p)" Beta "-t, no name: the session of the directory"
+check_eq "$(args | tail -n 1)" "do it" "-t, no name: a prompt after -- reaches claude"
+export CLAUDE_EXIT=5
+tx -t
+unset CLAUDE_EXIT TMUX_RUN
+cd "$top" || exit 1
+check_rc 5 "-t, the run inside failing: its status"
+check_in "$out" "[exit 5] Enter closes this pane." \
+    "-t, the run inside failing: the pane waits"
+
+cs -h
+check_rc 0 "-h: exit 0"
+cs -x
+check_rc 2 "an unknown option: a usage error"
+cs -l Alpha
+check_rc 2 "-l with a name: a usage error"
+
+finish

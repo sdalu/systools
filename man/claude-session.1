@@ -1,0 +1,407 @@
+.Dd November 5, 2026
+.Dt CLAUDE-SESSION 1
+.Os
+.Sh NAME
+.Nm claude-session
+.Nd start or resume the Claude Code session that owns a directory
+.Sh SYNOPSIS
+.Nm
+.Op Fl bnTt
+.Op Fl f Ar table
+.Oo Ar name Ns Oo : Ns Ar local Oc Oc
+.Op Ar claude-arg ...
+.Nm
+.Op Fl bnTt
+.Op Fl f Ar table
+.Fl -
+.Op Ar claude-arg ...
+.Nm
+.Fl l
+.Op Fl f Ar table
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+runs Claude Code as one named session per directory, so that a session
+is never started in a repository other than its own, where it would load
+that repository's
+.Pa CLAUDE.md
+and memory and take itself for the session that owns it.
+.Pp
+Without a
+.Ar name ,
+the session is that of the current directory, inferred from the nearest
+directory up that either has a
+.Pa CLAUDE.md
+naming its session, on the first line reading
+.Ql Claude session: NAME ,
+the label possibly in bold, as in a Markdown list, and
+.Ar NAME
+in backticks; or else is a git repository, holding a
+.Pa .git ,
+named then after itself in PascalCase, each run of letters and digits
+starting with a capital:
+.Pa thermidor-schedule
+and
+.Pa thermidor_schedule
+both give
+.Ql ThermidorSchedule ,
+and
+.Pa ClimatControl
+stays as it is.
+That directory is the session's.
+.Pp
+A table overrides the inference, and serves where there is none: one
+session a line,
+.Ar NAME DIR .
+.Ar NAME
+is made of letters, digits,
+.Ql \&. ,
+.Ql _
+and
+.Ql - ;
+.Ar DIR
+is the rest of the line, and a leading
+.Ql ~
+stands for
+.Ev HOME .
+A
+.Ql #
+starts a comment, and blank lines are skipped.
+A malformed line, or a name given for two directories, is an error, and
+a line repeated is skipped.
+Its deepest line whose directory holds the current one wins when that
+directory is as deep as the inferred one or deeper; a deeper inferred
+one wins over it, so that a line for
+.Pa ~
+does not take the repositories under it.
+An inferred name that the table gives another directory is refused.
+.Nm
+never writes the table.
+.Pp
+Given a
+.Ar name ,
+its directory is the one the table gives it; else that of a running
+session of that name, as Claude Code's registry has it; else the
+directory just under a root of
+.Ev CLAUDE_SESSION_ROOTS
+whose inferred name it is, two such directories being refused; else that
+of the newest conversation whose latest title is
+.Ar name .
+.Pp
+A
+.Ar name
+found in none of them is looked for, case aside, within the names of
+the sessions known, those
+.Fl l
+lists.
+When one name holds it,
+.Nm
+asks on standard error whether to start that session, and starts it on
+.Ql y ;
+when several do, it lists them and starts nothing.
+A missing directory is refused.
+.Pp
+When a session of that name is already running,
+.Nm
+asks, on standard error, whether to abort or to start a specialised
+session, and if so for its local name, reading the answers from standard
+input.
+.Ql a ,
+an empty answer, or the end of the input aborts;
+.Ql s
+asks for the local name; any other answer is the local name itself.
+The specialised session is named
+.Ar name : Ns Ar local ,
+works in the directory of
+.Ar name ,
+resumes its own conversation the same way, and is told to coordinate
+with
+.Ar name
+through Claude Code's SendMessage tool: to introduce itself, with what
+it was asked to do, before its first change; to message it before a
+change that touches its work; to tell it, once done, what it changed
+and what it left undone; and to tell the user when
+.Ar name
+is not running.
+.Nm
+sends nothing itself: it has no way to, and the main session, whose
+prompt was set when it started, learns of the specialised one only from
+these messages.
+A specialised session already running is refused.
+.Pp
+Given as
+.Ar name : Ns Ar local ,
+the specialised session is started without asking, whether or not
+.Ar name
+is running;
+.Pf : Ar local
+alone specialises the session of the current directory.
+.Ar local
+is made of letters, digits,
+.Ql \&. ,
+.Ql _
+and
+.Ql - .
+.Pp
+Otherwise it changes to the directory and runs
+.Ic claude
+with
+.Fl n Ar name ,
+and with
+.Fl -resume
+and the id of the newest conversation of that directory whose latest
+title is
+.Ar name ,
+when there is one.
+.Fl -continue
+is not used: it takes the newest conversation of the directory, whatever
+its name, and a directory may hold the conversations of several.
+A system prompt is appended
+.Pq Fl -append-system-prompt
+telling the session the directory it owns, the other sessions, those
+of the table and those running, and their directories, and that it is
+to message their owners rather than edit there.
+.Pp
+.Nm
+waits for
+.Ic claude
+rather than replacing itself with it, and holds meanwhile a lock for the
+session, the directory
+.Pa name.lock
+holding its pid, which it removes once
+.Ic claude
+exits.
+A session is running when a live
+.Nm
+holds its lock, or else when Claude Code's registry names it, for a
+session started some other way.
+Checking and taking the lock are one step, under a second lock, so of
+two runs of a session started at once one starts it and the other is
+refused; a lock whose holder is dead is taken over.
+.Pp
+Arguments after
+.Ar name
+are passed on to
+.Ic claude .
+After
+.Fl - ,
+there is no
+.Ar name ,
+the session being that of the current directory, and every argument is
+.Ic claude Ns 's,
+a prompt included.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl b
+Batch: ask nothing, for use from a script.
+Where
+.Nm
+would ask \(em the session already running, a name found only within
+another \(em it fails instead, with the status that says why
+.Pq Sx EXIT STATUS ;
+for a name found within one other, the message names it.
+.It Fl f Ar table
+Read the sessions from
+.Ar table
+instead of
+.Ev CLAUDE_SESSIONS .
+.It Fl h
+Print the usage and exit.
+.It Fl l
+List the sessions of the table, then those running and those under the
+roots that it lacks, each with its directory and its state:
+.Ql running, pid N ,
+.Ql resumes ID ,
+.Ql new ,
+or
+.Ql no such directory .
+.It Fl n
+Print the command that would be run, quoted for a shell, instead of
+running it.
+.It Fl T
+Attach to the session's
+.Xr tmux 1
+session, named as for
+.Fl t ,
+when it exists, or switch to it from inside tmux; otherwise start the
+session here, outside tmux, as without the option.
+It does not make a tmux session, and goes with
+.Fl t
+only to be refused.
+.It Fl t
+Run the session in a
+.Xr tmux 1
+session of the same name,
+.Ql \&:
+and
+.Ql \&.
+turned into
+.Ql -
+and
+.Ql _ ,
+which tmux refuses in a name.
+When that tmux session exists, attach to it, or switch to it from
+inside tmux, and start nothing: a session running there is not asked
+about.
+Otherwise create it in the session's directory, running
+.Nm
+.Fl b
+there on the session, so that the lock is held inside, and attach to it,
+or, from inside tmux, create it detached and switch to it.
+The variables
+.Nm
+reads, and
+.Ev PATH ,
+are passed with
+.Ql tmux new-session -e ,
+since a tmux server already running does not give a new session the
+caller's environment.
+When the run inside fails, its pane waits for Enter before it closes,
+so that its message can be read.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width CLAUDE_CONFIG_DIR
+.It Ev CLAUDE_CONFIG_DIR
+Claude Code's own directory, instead of
+.Pa ~/.claude :
+its
+.Pa sessions/
+says which sessions are running, and its
+.Pa projects/
+holds the conversations of each directory.
+.It Ev CLAUDE_SESSION_ROOTS
+The directories, separated by
+.Ql \&: ,
+whose subdirectories are looked through for a session asked for by
+name, instead of
+.Pa ~/Repos ;
+a leading
+.Ql ~
+stands for
+.Ev HOME .
+.It Ev CLAUDE_SESSIONS
+The table, instead of
+.Pa ${XDG_CONFIG_HOME:-~/.config}/claude-sessions .
+.It Ev XDG_RUNTIME_DIR
+Holds
+.Pa claude-session/ ,
+the locks of the running sessions; without it, they are kept in
+.Pa ${TMPDIR:-/tmp}/claude-session-UID .
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa ~/.config/claude-sessions
+The table of sessions, read only.
+.El
+.Sh EXIT STATUS
+The exit status of
+.Ic claude ;
+0 for
+.Fl h ,
+.Fl l
+and
+.Fl n ;
+1 when the table cannot be read or is malformed, the session is unknown,
+cannot be inferred, is inferred for two directories under the roots, or
+has no directory, or a local name is empty or malformed;
+2 for a usage error;
+3 when the session is already running, and no specialised session is
+started instead;
+4 when the name is not exact: found only within the name of one session
+and not confirmed, or within those of several.
+.Sh EXAMPLES
+A line in a repository's
+.Pa CLAUDE.md :
+.Bd -literal -offset indent
+- **Claude session:** `ThermidorSchedule`
+.Ed
+.Pp
+A table, for directories that are no repository, and names other than
+the inferred one:
+.Bd -literal -offset indent
+# NAME             DIR
+Notes              ~/Documents/notes
+Planner            ~/Repos/thermidor-planner
+.Ed
+.Pp
+Start or resume the session of a repository, from anywhere:
+.Bd -literal -offset indent
+$ claude-session Systools
+.Ed
+.Pp
+Or by part of its name:
+.Bd -literal -offset indent
+$ claude-session planner
+Start ThermidorPlanner (/home/sdalu/Repos/thermidor-planner)? [y/N] y
+.Ed
+.Pp
+In tmux, from anywhere, attaching when it already runs there:
+.Bd -literal -offset indent
+$ claude-session -t ThermidorPlanner
+.Ed
+.Pp
+Back to it when it runs in tmux, else here:
+.Bd -literal -offset indent
+$ claude-session -T ThermidorPlanner
+.Ed
+.Pp
+A second session in a repository whose session is running, without the
+question:
+.Bd -literal -offset indent
+$ claude-session Systools:review
+$ cd ~/Repos/systools && claude-session :review
+.Ed
+.Pp
+From inside it, with an option and a prompt for Claude Code:
+.Bd -literal -offset indent
+$ cd ~/Repos/systools/bin && claude-session -- --model opus "fix the tests"
+.Ed
+.Sh SEE ALSO
+.Xr claude 1 ,
+.Xr tmux 1
+.Sh CAVEATS
+Under
+.Fl t ,
+Claude Code wants these tmux settings, for its notifications and for
+Shift+Enter to insert a newline:
+.Bd -literal -offset indent
+set -g allow-passthrough on
+set -g focus-events on
+set -s extended-keys on
+set -as terminal-features 'xterm*:extkeys'
+.Ed
+.Pp
+Which sessions run, and the titles of the conversations, are read from
+Claude Code's own files, a format of its own that a later version may
+change: the registry
+.Pa sessions/PID.json ,
+a session running while its process lives, and the
+.Ql custom-title
+records and the
+.Ql cwd
+fields of
+.Pa projects/KEY/ID.jsonl ,
+.Ar KEY
+being the directory with every character other than a letter or digit
+turned into
+.Ql - .
+.Pp
+Where Claude Code records the system prompt of a conversation on its
+first request
+.Pq Fl -system-prompt-snapshot ,
+a resumed conversation keeps it until it is compacted, so a change to
+the table reaches a resumed session only then.
+.Pp
+A session started with plain
+.Ic claude
+.Fl n Ar name
+holds no lock, and is known only once Claude Code has registered it, a
+second or so after it starts.
+.Pp
+A linked git worktree is named after its own directory, not after the
+repository.
+.Pp
+A session started with plain
+.Ic claude
+is not checked: it is named after the directory, not after the table.

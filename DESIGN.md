@@ -389,3 +389,94 @@ option does is not checked, only that it is there. The lint drops what
 depends on the pages the host has installed -- a page referred to that
 is not there, an index out of date: whether `curl(1)` is installed is a
 fact about the host, not about the page.
+
+
+## claude-session: the script names the session, not the model
+
+A session started in the wrong directory loads that repository's
+`CLAUDE.md` and memory and takes itself for its owner; one did, and
+edited another repository's files. So the session's name and directory
+are settled before `claude` starts, where no model can talk itself past
+them.
+
+The name is inferred, not looked up: from the nearest directory up whose
+`CLAUDE.md` has a line `Claude session: NAME`, else from the nearest git
+repository, in PascalCase, the form the hand-written names took. The
+`CLAUDE.md` line comes first because it is also what a session started
+with plain `claude` reads to learn whose repository it is in, so the
+two cannot disagree. A table of `NAME DIR` lines overrides the
+inference and serves where there is none -- a directory that is no
+repository -- but is never written: a first version added each new
+repository to it, and the user preferred the name to live with the
+repository. The deeper of the two wins, ties going to the table, so a
+line for a home directory kept in git does not take the repositories
+under it. An inferred name the table gives another directory is
+refused rather than guessed at.
+
+Started by name from elsewhere, a session's directory is the table's,
+else that of the running session of that name in Claude Code's registry,
+else the directory just under a root (`~/Repos` by default) whose
+inferred name it is, else the `cwd` of the newest conversation so
+titled. Scanning the roots costs milliseconds and needs no state, and
+finds a repository never started; remembering where sessions started
+was the alternative, and would not have found that one. The
+conversations come last since searching every transcript takes over a
+second here. A name found nowhere is looked for, case aside, within
+the names known, and the one session holding it started only once
+confirmed: a guess is offered, never acted on. With `-b`, for scripts, nothing
+is asked: where a question would be, the run fails, with 3 for a
+session already running and 4 for a name not exact, so a script can
+tell what to do next without reading the message.
+
+A conversation is resumed by its id, found as the newest transcript of
+the directory whose latest title is the session's name, rather than by
+`--continue`, which takes the newest of the directory whatever its
+name: several sessions can share a directory, and `--continue` would
+hand one of them another's conversation. All of this is read from
+Claude Code's own files with grep and sed rather than `jq`, which would
+be the one extra a tool here does not need for its job; the price is
+that a change of their format breaks the tool, as the README says.
+
+A session already running is not simply refused: the answer offered is
+a specialised session `NAME:LOCAL`, named so that it is plainly a second
+session in NAME's directory and told to coordinate with NAME, rather
+than a second copy of NAME, which would take itself for the owner. The
+script cannot tell NAME itself -- there is no command to send a session
+a message -- and NAME's prompt was fixed when it started, so the
+specialised session is told to do it: by SendMessage, named in the
+prompt with its address, since "message it" alone was left undone; once
+before its first change, with what it was asked, so that NAME learns it
+exists; before touching NAME's work; and at the end, with what it
+changed and left undone. The
+question is read from standard input, so a script answers it, or skips
+it by naming `NAME:LOCAL` outright.
+
+Claude Code registers a session only a second or so after it starts, so
+the script cannot rely on that registry alone to refuse a second copy:
+two runs started together would both find the name free. So
+`claude-session` does not `exec` claude but waits for it, holding
+`NAME.lock`, a directory with its own pid, in `$XDG_RUNTIME_DIR`
+(cleared at reboot), and removes it when claude exits. Checking and
+taking it are one step under a second, short lock -- directories,
+since `mkdir` is atomic everywhere and `flock(1)` is not on every host.
+A lock whose pid is dead, the script killed outright, is taken over,
+which is safe because the takeover too happens under the short lock; the
+short lock itself is given up after three seconds rather than broken,
+since a run cannot tell a stale lock from a slow one. The price is one
+waiting `sh` per session.
+
+With `-t` the session runs in a tmux session of its name, and an
+existing one is attached to rather than refused: there, "already
+running" means "go to it". Claude Code's own `--tmux` serves only
+worktrees, and its split panes only teammates of one session, so neither
+fits one session per repository. The run inside tmux is
+`claude-session -b` again rather than `claude` itself, so that the lock
+is held where claude runs and the inner run asks nothing it could only
+ask in a pane about to close; on a failure that pane waits for Enter.
+The variables the tool reads go with `tmux new-session -e`, because a
+tmux server already running gives a new session its own environment,
+not the caller's. `-T` only attaches: a session already in tmux is
+gone back to, and one that is not starts in the terminal at hand, so
+that going back to a session never makes a tmux session it was not
+meant to have. The registry is still read, for sessions
+started with plain `claude`.

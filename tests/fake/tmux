@@ -1,0 +1,55 @@
+#!/bin/sh
+# tmux: logs each call to $TMUX_LOG, a line "tmux [arg] [arg]..."; answers
+# has-session -t =NAME for the names listed in $TMUX_SESSIONS; with
+# $TMUX_RUN set, runs the command of new-session in its -c directory, with
+# its -e variables and of the caller's only HOME and the claude stand-in's
+# CLAUDE_LOG and CLAUDE_EXIT, as a tmux server started elsewhere would.
+{
+    printf 'tmux'
+    for arg; do
+        printf ' [%s]' "$arg"
+    done
+    printf '\n'
+} >> "${TMUX_LOG:-/dev/null}"
+
+case ${1-} in
+has-session)
+    [ -f "${TMUX_SESSIONS-}" ] || exit 1
+    grep -qxF -- "${3#=}" "$TMUX_SESSIONS"
+    ;;
+new-session)
+    [ -n "${TMUX_RUN-}" ] || exit 0
+    shift
+    dir=.
+    vars=
+    while [ $# -gt 0 ]; do
+        case $1 in
+        -c) dir=$2; shift 2 ;;
+        -e) vars="$vars
+$2"; shift 2 ;;
+        -s | -t) shift 2 ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) break ;;
+        esac
+    done
+    cd -- "$dir" || exit 1
+    keep="HOME=$HOME
+CLAUDE_LOG=${CLAUDE_LOG-}
+CLAUDE_EXIT=${CLAUDE_EXIT-}"
+    for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+        unset "$v" 2> /dev/null || true
+    done
+    while IFS= read -r kv; do
+        [ -n "$kv" ] || continue
+        case $kv in
+        *=) ;;
+        *) export "${kv%%=*}=${kv#*=}" ;;
+        esac
+    done << EOF
+$keep
+$vars
+EOF
+    "$@" < /dev/null
+    ;;
+esac

@@ -1,0 +1,810 @@
+#!/bin/sh
+# claude-session — start or resume the Claude Code session that owns a repo
+# usage: claude-session [-bnTt] [-f table] [name][:local] [claude-arg...]
+#        claude-session [-bnTt] [-f table] -- [claude-arg...]
+#        claude-session -l [-f table]
+#
+# A session is named after the directory it owns.  Without a name, it is
+# the nearest directory up whose CLAUDE.md has a line `Claude session:
+# NAME`, or that is a git repository, named then after itself in
+# PascalCase.  A table, ~/.config/claude-sessions, a line `NAME DIR` each
+# ('#' comments, '~' for $HOME), names the sessions inference gets wrong
+# or cannot make: an entry wins when its directory is as deep as the
+# inferred one or deeper.  Given a NAME instead, its directory is the
+# table's, else that of the running session, else the one just under a
+# root of $CLAUDE_SESSION_ROOTS (colon-separated, default ~/Repos) that
+# infers NAME, else that of the newest conversation so titled.  A NAME
+# found nowhere is looked for within the names known, case aside: one
+# found is started once confirmed, several are listed.
+#
+# claude-session goes to that directory and runs `claude -n NAME`,
+# resuming the newest conversation there titled NAME if there is one --
+# by its id, not --continue, which takes the newest in the directory
+# whatever its name.  An appended system prompt tells the session which
+# directory it owns, and which sessions own the others.  claude-session
+# waits for claude, holding a lock for the session meanwhile, so that a
+# second run of the same session started at the same moment is refused.
+#
+# When NAME is already running, it asks whether to abort or to start a
+# specialised session NAME:LOCAL, LOCAL read from the answer, told to
+# coordinate with NAME.  NAME:LOCAL, given, starts it without asking, and
+# :LOCAL alone specialises the session of the current directory.
+#
+# -l lists the sessions of the table, those running and those under the
+# roots: each with its directory, and whether it is running, has a
+# conversation to resume, or is new.  -n prints the claude command instead
+# of running it.  -b, for scripts, asks nothing: where it would ask, it
+# fails.  -t runs the session in a tmux session of the same name, ':'
+# and '.' turned into '-' and '_', attaching to it when it exists.  -T
+# attaches to it when it exists, and otherwise starts the session here,
+# outside tmux.  Arguments after the name go to claude.
+#
+# Exit status: claude's; 1 on a failure; 2 on a usage error; 3 when the
+# session is already running; 4 when the name is not exact -- found only
+# within one or more names, or the one found not confirmed.
+# 'local' is not POSIX, but every shell this runs under has it
+# shellcheck disable=SC3043
+set -eu
+
+# Whether the caller set it: Claude Code keeps its account in
+# $CLAUDE_CONFIG_DIR/.claude.json when it is set, even to its default, and
+# in ~/.claude.json when it is not, so it is passed on only as given.
+config_given=${CLAUDE_CONFIG_DIR:+1}
+: "${CLAUDE_CONFIG_DIR:=$HOME/.claude}"
+: "${CLAUDE_SESSIONS:=${XDG_CONFIG_HOME:-$HOME/.config}/claude-sessions}"
+: "${CLAUDE_SESSION_ROOTS:=$HOME/Repos}"
+
+usage() {
+    printf 'usage: %s [-bnTt] [-f table] [name][:local] [claude-arg...]\n' \
+        "${0##*/}"
+    printf '       %s [-bnTt] [-f table] -- [claude-arg...]\n' "${0##*/}"
+    printf '       %s -l [-f table]\n' "${0##*/}"
+    printf '  -b        batch: ask nothing, fail where it would ask\n'
+    printf '  -f table  sessions table (default %s)\n' "$CLAUDE_SESSIONS"
+    printf '  -l        list the sessions: table, running, under the roots\n'
+    printf '  -n        print the claude command, do not run it\n'
+    printf '  -T        attach to its tmux session if any, else start here\n'
+    printf '  -t        in a tmux session of the same name, attached to\n'
+}
+
+err() {
+    die 1 "$1"
+}
+
+# die STATUS MESSAGE — say MESSAGE and exit with STATUS.
+die() {
+    printf '%s: %s\n' "${0##*/}" "$2" >&2
+    exit "$1"
+}
+
+# read_table — the table as `NAME<TAB>DIR` lines, '~' expanded; refuses a
+# malformed line or a name given twice for two directories, and skips one
+# repeated.  A table not there yet is empty.
+read_table() {
+    if [ ! -e "$table" ]; then
+        : > "$tmp/table"
+        return 0
+    fi
+    [ -r "$table" ] || err "cannot read the table: $table"
+    HOME=$HOME awk '
+        { sub(/[ \t]*#.*/, "") }
+        /^[ \t]*$/ { next }
+        {
+            name = $1
+            dir = $0
+            sub(/^[ \t]*[^ \t]+[ \t]*/, "", dir)
+            sub(/[ \t]+$/, "", dir)
+            if (name !~ /^[A-Za-z0-9._-]+$/ || dir == "") {
+                printf "line %d: wanted NAME DIR, NAME of letters, " \
+                    "digits, . _ -\n", NR > "/dev/stderr"
+                bad = 1
+                next
+            }
+            if (dir == "~")
+                dir = ENVIRON["HOME"]
+            else if (substr(dir, 1, 2) == "~/")
+                dir = ENVIRON["HOME"] substr(dir, 2)
+            if (name in seen) {
+                if (dirs[name] == dir)
+                    next
+                printf "line %d: %s is already on line %d\n",
+                    NR, name, seen[name] > "/dev/stderr"
+                bad = 1
+                next
+            }
+            seen[name] = NR
+            dirs[name] = dir
+            printf "%s\t%s\n", name, dir
+        }
+        END { exit bad }
+    ' "$table" > "$tmp/table" 2> "$tmp/table.err" || {
+        sed "s|^|${0##*/}: $table: |" "$tmp/table.err" >&2
+        exit 1
+    }
+}
+
+# real_dir DIR — DIR with symlinks resolved, or nothing when it is missing.
+real_dir() {
+    (cd -- "$1" 2> /dev/null && pwd -P) || true
+}
+
+# dir_of NAME — the directory the table gives NAME, or nothing.
+dir_of() {
+    local name dir
+    while IFS='	' read -r name dir; do
+        if [ "$name" = "$1" ]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+    done < "$tmp/table"
+}
+
+# table_here — `NAME<TAB>DIR` for the session of the table whose directory
+# holds the current one, the deepest when they nest; nothing when none
+# does; an error when two sessions share it.
+table_here() {
+    local here name dir real best best_dir
+    here=$(pwd -P)
+    best=
+    best_dir=
+    while IFS='	' read -r name dir; do
+        real=$(real_dir "$dir")
+        [ -n "$real" ] || continue
+        case $here/ in
+        "$real"/*) ;;
+        *) continue ;;
+        esac
+        if [ "$real" = "$best_dir" ]; then
+            err "$best and $name share $dir: name the session"
+        fi
+        if [ "${#real}" -gt "${#best_dir}" ]; then
+            best=$name
+            best_dir=$real
+        fi
+    done < "$tmp/table"
+    [ -z "$best" ] || printf '%s\t%s\n' "$best" "$best_dir"
+}
+
+# infer_here — `NAME<TAB>DIR` for the nearest directory up from the current
+# one whose CLAUDE.md names its session, or that is a git repository,
+# named after itself in PascalCase; nothing when there is none.
+infer_here() {
+    local d name
+    d=$(pwd -P)
+    while :; do
+        name=$(claude_md_name "$d")
+        if [ -z "$name" ] && [ -e "$d/.git" ]; then
+            name=$(pascal "${d##*/}")
+        fi
+        if [ -n "$name" ]; then
+            printf '%s\t%s\n' "$name" "${d:-/}"
+            return 0
+        fi
+        [ -n "$d" ] || return 0
+        d=${d%/*}
+    done
+}
+
+# here — sets name and dir to the session of the current directory: the
+# inferred one, unless the table has one as deep or deeper.
+here() {
+    local t i t_dir i_dir
+    t=$(table_here)
+    i=$(infer_here)
+    t_dir=${t#*	}
+    i_dir=${i#*	}
+    if [ -n "$i" ] && { [ -z "$t" ] || [ "${#i_dir}" -gt "${#t_dir}" ]; }; then
+        name=${i%%	*}
+        dir=${i#*	}
+        t=$(dir_of "$name")
+        if [ -n "$t" ] && [ "$(real_dir "$t")" != "$dir" ]; then
+            err "$name names $t in $table, not $dir: name $dir there"
+        fi
+    elif [ -n "$t" ]; then
+        name=${t%%	*}
+        dir=${t#*	}
+    else
+        err "no session for $(pwd -P): no CLAUDE.md naming one, no git repository, no line in $table"
+    fi
+}
+
+# scan — `NAME<TAB>DIR` for each directory just under a root of
+# $CLAUDE_SESSION_ROOTS that is a session, its name inferred as without a
+# name: from its CLAUDE.md, else, for a git repository, from itself.  One
+# awk names them all, rather than one per directory.
+scan() {
+    local root d name
+    printf '%s\n' "$CLAUDE_SESSION_ROOTS" | tr ':' '\n' > "$tmp/roots"
+    while IFS= read -r root; do
+        # shellcheck disable=SC2088  # a literal '~' is what is matched
+        case $root in
+        '') continue ;;
+        '~') root=$HOME ;;
+        '~/'*) root=$HOME/${root#'~/'} ;;
+        esac
+        for d in "$root"/*/; do
+            [ -d "$d" ] || continue
+            d=${d%/}
+            name=$(claude_md_name "$d")
+            if [ -n "$name" ] || [ -e "$d/.git" ]; then
+                printf '%s\t%s\n' "$name" "$d"
+            fi
+        done
+    done < "$tmp/roots"
+}
+
+# scanned — scan's output, made once.
+scanned() {
+    [ -f "$tmp/scan" ] ||
+        scan |
+        awk -F '\t' -v OFS='\t' '$1 == "" {
+            n = split(substr($2, match($2, /[^\/]*$/)), w, /[^A-Za-z0-9]+/)
+            for (i = 1; i <= n; i++)
+                $1 = $1 toupper(substr(w[i], 1, 1)) substr(w[i], 2)
+        }
+        $1 != "" { print }' > "$tmp/scan"
+    cat -- "$tmp/scan"
+}
+
+# find_dir NAME — the directory of the session NAME: the table's, else that
+# of a running session so named, else the one under the roots inferring
+# NAME, else that of the newest conversation whose latest title is NAME;
+# nothing when none, an error when two directories under the roots infer
+# NAME.
+find_dir() {
+    local f pid newest title
+    f=$(dir_of "$1")
+    if [ -n "$f" ]; then
+        printf '%s\n' "$f"
+        return 0
+    fi
+    for f in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
+        [ -f "$f" ] || continue
+        grep -qF "\"name\":\"$1\"" -- "$f" || continue
+        pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$f")
+        if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+            sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p' "$f"
+            return 0
+        fi
+    done
+    scanned | awk -F '\t' -v n="$1" '$1 == n { print $2 }' > "$tmp/found"
+    case $(wc -l < "$tmp/found") in
+    *0) ;;
+    *1)
+        cat -- "$tmp/found"
+        return 0
+        ;;
+    *)
+        err "$1 is inferred for several directories, name one in $table: $(
+            tr '\n' ' ' < "$tmp/found")"
+        ;;
+    esac
+    newest=
+    find "$CLAUDE_CONFIG_DIR/projects" -name '*.jsonl' \
+        -exec grep -lF "\"customTitle\":\"$1\"" {} + 2> /dev/null \
+        > "$tmp/titled" || true
+    while IFS= read -r f; do
+        [ -z "$newest" ] || [ "$f" -nt "$newest" ] || continue
+        title=$(grep -h '"type":"custom-title"' -- "$f" |
+            tail -n 1 |
+            sed -n 's/.*"customTitle":"\([^"]*\)".*/\1/p')
+        if [ "$title" = "$1" ]; then
+            newest=$f
+        fi
+    done < "$tmp/titled"
+    [ -z "$newest" ] || cwd_of "$newest"
+}
+
+# cwd_of FILE — the first "cwd" of a transcript.  index(), not a sed
+# regex, since a transcript's lines can run to megabytes.
+cwd_of() {
+    awk '{
+        i = index($0, "\"cwd\":\"")
+        if (i) {
+            s = substr($0, i + 7)
+            print substr(s, 1, index(s, "\"") - 1)
+            exit
+        }
+    }' "$1"
+}
+
+# live — `NAME<TAB>DIR` for each session running: those claude-session
+# holds a lock for, and those Claude Code's registry names, a name given
+# rather than derived from the directory.
+live() {
+    local f pid
+    for f in "$rundir"/*.lock; do
+        [ -d "$f" ] || continue
+        f=${f##*/}
+        f=${f%.lock}
+        [ -n "$(holder "$f")" ] || continue
+        printf '%s\t%s\n' "$f" "$(cat -- "$rundir/$f.lock/dir" 2> /dev/null)"
+    done
+    for f in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
+        [ -f "$f" ] || continue
+        grep -q '"nameSource":"derived"' -- "$f" && continue
+        pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$f")
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2> /dev/null; then
+            continue
+        fi
+        # The registry ends without a newline, which sed passes on.
+        f=$(sed -n 's/.*"name":"\([^"]*\)".*"cwd":"\([^"]*\)".*/\1	\2/p
+            s/.*"cwd":"\([^"]*\)".*"name":"\([^"]*\)".*/\2	\1/p' "$f" |
+            head -n 1)
+        [ -z "$f" ] || printf '%s\n' "$f"
+    done
+}
+
+# known — the table, then the sessions running and those under the roots
+# it lacks, as `NAME<TAB>DIR`.  The roots go in the listing, not the
+# prompt, where sixty lines would bury the few running.
+known() {
+    live > "$tmp/live"
+    awk -F '\t' '!seen[$1]++' "$tmp/table" "$tmp/live"
+}
+
+known_all() {
+    known > "$tmp/known-some"
+    scanned > "$tmp/scan-out"
+    awk -F '\t' '!seen[$1 "\t" $2]++ && !(FILENAME != ARGV[1] && named[$1]) {
+        if (FILENAME == ARGV[1]) named[$1] = 1
+        print }' "$tmp/known-some" "$tmp/scan-out"
+}
+
+# holder NAME — the pid of the live claude-session holding NAME.lock in
+# $rundir, which it keeps while its claude runs; nothing when none does.
+holder() {
+    local pid
+    pid=$(cat -- "$rundir/$1.lock/pid" 2> /dev/null) || return 0
+    case $pid in
+    '' | *[!0-9]*) return 0 ;;
+    esac
+    if kill -0 "$pid" 2> /dev/null; then
+        printf '%s\n' "$pid"
+    fi
+}
+
+# running_pid NAME — the pid of a live session named NAME: a claude-session
+# holding its lock, else a Claude Code session its registry in
+# $CLAUDE_CONFIG_DIR/sessions names, started some other way; nothing when
+# none.
+running_pid() {
+    local f pid
+    pid=$(holder "$1")
+    if [ -n "$pid" ]; then
+        printf '%s\n' "$pid"
+        return 0
+    fi
+    for f in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
+        [ -f "$f" ] || continue
+        grep -qF "\"name\":\"$1\"" -- "$f" || continue
+        pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$f")
+        if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+            printf '%s\n' "$pid"
+            return 0
+        fi
+    done
+}
+
+# last_session NAME DIR — the id of the newest conversation in DIR whose
+# latest title is NAME; nothing when there is none.  Claude Code keeps a
+# directory's conversations under projects/, the path with every character
+# but a letter or a digit turned into '-'.
+last_session() {
+    local project f title newest
+    project=$CLAUDE_CONFIG_DIR/projects/$(printf '%s\n' "$2" |
+        sed 's/[^A-Za-z0-9]/-/g')
+    newest=
+    for f in "$project"/*.jsonl; do
+        [ -f "$f" ] || continue
+        [ -z "$newest" ] || [ "$f" -nt "$newest" ] || continue
+        title=$(grep -h '"type":"custom-title"' -- "$f" |
+            tail -n 1 |
+            sed -n 's/.*"customTitle":"\([^"]*\)".*/\1/p')
+        if [ "$title" = "$1" ]; then
+            newest=$f
+        fi
+    done
+    [ -z "$newest" ] || basename -- "$newest" .jsonl
+}
+
+# pascal WORD — WORD in PascalCase: each run of letters and digits begins
+# with a capital and keeps the rest, so thermidor-schedule and
+# thermidor_schedule give ThermidorSchedule, and ClimatControl stays.
+pascal() {
+    printf '%s\n' "$1" |
+        awk '{
+            n = split($0, w, /[^A-Za-z0-9]+/)
+            for (i = 1; i <= n; i++)
+                printf "%s%s", toupper(substr(w[i], 1, 1)), substr(w[i], 2)
+            printf "\n"
+        }'
+}
+
+# claude_md_name DIR — the session name DIR/CLAUDE.md gives, on a line
+# `Claude session: NAME`, NAME bare, in backticks or the label in bold;
+# nothing when it gives none.
+claude_md_name() {
+    [ -f "$1/CLAUDE.md" ] || return 0
+    sed -n 's/^[^A-Za-z]*Claude session:[*`	 ]*\([A-Za-z0-9._-]\{1,\}\).*/\1/p' \
+        "$1/CLAUDE.md" |
+        head -n 1
+}
+
+# take_lock DIR — hold the lock DIR, a directory, since mkdir is atomic
+# and portable where flock is not; given up after three seconds.
+take_lock() {
+    local tries=0
+    until mkdir -- "$1" 2> /dev/null; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 30 ] ||
+            err "$1 is held: remove it if no claude-session runs"
+        sleep 0.1
+    done
+    lock=$1
+}
+
+release_lock() {
+    rmdir -- "$lock"
+    lock=
+}
+
+# claim SESSION DIR — take SESSION.lock in $rundir, DIR noted in it, for as long as this script
+# runs, refusing a SESSION already running.  Checking and taking are one
+# step under $rundir/.lock, so of two runs started at once one gets it; a
+# lock whose holder is dead is taken over.
+claim() {
+    local pid
+    mkdir -p -- "$rundir"
+    chmod 700 "$rundir"
+    take_lock "$rundir/.lock"
+    pid=$(running_pid "$1")
+    [ -z "$pid" ] || die 3 "$1 is already running, pid $pid"
+    rm -rf -- "$rundir/$1.lock"
+    mkdir -- "$rundir/$1.lock"
+    held=$rundir/$1.lock
+    printf '%s\n' "$$" > "$held/pid"
+    printf '%s\n' "$2" > "$held/dir"
+    release_lock
+}
+
+# ask_local NAME PID — NAME runs as PID: ask whether to abort or to start a
+# specialised session, and for its local name; sets local_name.  Any other
+# answer is taken for the local name itself.
+ask_local() {
+    local answer
+    [ -z "$batch" ] || die 3 "$1 is already running, pid $2"
+    printf '%s is already running, pid %s.\n' "$1" "$2" >&2
+    printf '[a]bort, or [s]tart a specialised session %s:LOCAL\n' "$1" >&2
+    printf '(or type its LOCAL name)? ' >&2
+    read -r answer || answer=
+    case $answer in
+    '' | a | A | abort) die 3 "$1 is already running, pid $2" ;;
+    s | S | start) ;;
+    *)
+        local_name=$answer
+        return 0
+        ;;
+    esac
+    printf 'Local name: ' >&2
+    read -r answer || answer=
+    [ -n "$answer" ] || err "no local name: nothing started"
+    local_name=$answer
+}
+
+# prompt SESSION NAME DIR — the system prompt appended for SESSION, the
+# owner NAME of DIR, or a specialised session of it.
+prompt() {
+    local others
+    others=$(known | awk -F '\t' -v me="$2" '$1 != me && $1 !~ /:/ {
+        printf "  %-20s %s\n", $1, $2 }')
+    if [ "$1" = "$2" ]; then
+        printf 'You are the Claude Code session %s, the owner of %s.' \
+            "$1" "$3"
+    else
+        printf 'You are the Claude Code session %s, a specialised session' \
+            "$1"
+        printf ' working in %s, which the session %s owns.' "$3" "$2"
+        printf ' Coordinate with %s by the SendMessage tool, to: "%s";' \
+            "$2" "$2"
+        printf ' ListAgents shows whether it is running, and when it is'
+        printf ' not, tell the user instead.'
+        printf ' Before your first change, send it one message: that you'
+        printf ' are %s, and what you were asked to do.' "$1"
+        printf ' Message it before a change that touches its work.'
+        printf ' When you finish, tell it what you changed and what you'
+        printf ' left undone.'
+    fi
+    if [ -n "$others" ]; then
+        printf ' The other sessions, and the directories they own:\n%s\n' \
+            "$others"
+        printf 'Never edit files in their directories: send the owning'
+        printf ' session a message instead, by SendMessage to its name.'
+    fi
+}
+
+# approx NAME — sets name and dir to the session whose name holds NAME,
+# case aside, once standard input confirms it; lists the sessions when
+# several do, and refuses when none does.
+approx() {
+    local n answer
+    known_all |
+        awk -F '\t' -v n="$1" 'index(tolower($1), tolower(n))' > "$tmp/approx"
+    n=$(wc -l < "$tmp/approx")
+    case $((n)) in
+    0)
+        err "no session $1: not in $table, not running, not under $CLAUDE_SESSION_ROOTS, no conversation so titled"
+        ;;
+    1)
+        IFS='	' read -r name dir < "$tmp/approx"
+        [ -z "$batch" ] ||
+            die 4 "no session $1; the nearest is $name ($dir)"
+        printf 'Start %s (%s)? [y/N] ' "$name" "$dir" >&2
+        read -r answer || answer=
+        case $answer in
+        y | Y | yes) ;;
+        *) die 4 "nothing started" ;;
+        esac
+        ;;
+    *)
+        printf '%s: %s matches several sessions:\n' "${0##*/}" "$1" >&2
+        awk -F '\t' '{ printf "  %-20s %s\n", $1, $2 }' "$tmp/approx" >&2
+        exit 4
+        ;;
+    esac
+}
+
+# tmux_name SESSION — the tmux session's name for SESSION: tmux refuses ':'
+# and '.' in one.
+tmux_name() {
+    printf '%s\n' "$1" | sed 's/:/-/g; s/\./_/g'
+}
+
+# show — print the command in "$@", quoted for a shell, for -n.
+show() {
+    local sep=
+    for arg; do
+        printf '%s%s' "$sep" "$(quote "$arg")"
+        sep=' '
+    done
+    printf '\n'
+}
+
+# tmux_attach SESSION — when SESSION's tmux session exists, attach to it,
+# or switch to it from inside tmux, and do nothing more.
+tmux_attach() {
+    local t
+    t=$(tmux_name "$1")
+    tmux has-session -t "=$t" 2> /dev/null || return 0
+    if [ -n "${TMUX-}" ]; then
+        set -- tmux switch-client -t "=$t"
+    else
+        set -- tmux attach-session -t "=$t"
+    fi
+    if [ "$mode" = print ]; then
+        show "$@"
+        exit 0
+    fi
+    exec "$@"
+}
+
+# tmux_start SESSION DIR SPEC [CLAUDE-ARG...] — start SESSION's tmux
+# session in DIR, running this script again there, as -b and on SPEC, and
+# attach to it.  The variables it reads are passed with -e, since a tmux
+# server already running gives a new session its own environment, not the
+# caller's.  When that run fails, the pane waits for Enter, so that its
+# message is read before the pane closes.
+tmux_start() {
+    local t dir self table_path
+    t=$(tmux_name "$1")
+    dir=$2
+    shift 2
+    case $0 in
+    /*) self=$0 ;;
+    */*) self=$(pwd -P)/$0 ;;
+    *) self=$0 ;;
+    esac
+    case $table in
+    /*) table_path=$table ;;
+    *) table_path=$(pwd -P)/$table ;;
+    esac
+    # shellcheck disable=SC2016  # expanded by the sh inside tmux
+    set -- -s "$t" -c "$dir" \
+        -e "PATH=$PATH" \
+        -e "CLAUDE_SESSIONS=$table_path" \
+        -e "CLAUDE_SESSION_ROOTS=$CLAUDE_SESSION_ROOTS" \
+        -- sh -c '"$@"; s=$?
+            if [ "$s" -ne 0 ]; then
+                printf "\n[exit %s] Enter closes this pane. " "$s"
+                read -r _
+            fi
+            exit "$s"' sh "$self" -b "$@"
+    # Passed only when set: XDG_RUNTIME_DIR and TMPDIR place the locks,
+    # and an unset CLAUDE_CONFIG_DIR is not the same as its default.
+    [ -z "${TMPDIR-}" ] || set -- -e "TMPDIR=$TMPDIR" "$@"
+    [ -z "${XDG_RUNTIME_DIR-}" ] ||
+        set -- -e "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "$@"
+    [ -z "$config_given" ] ||
+        set -- -e "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" "$@"
+    if [ -n "${TMUX-}" ]; then
+        if [ "$mode" = print ]; then
+            show tmux new-session -d "$@"
+            show tmux switch-client -t "=$t"
+            exit 0
+        fi
+        # Another run may have made it meanwhile: switch to that one.
+        tmux new-session -d "$@" 2> /dev/null || true
+        exec tmux switch-client -t "=$t"
+    fi
+    if [ "$mode" = print ]; then
+        show tmux new-session -A "$@"
+        exit 0
+    fi
+    exec tmux new-session -A "$@"
+}
+
+# quote ARG — ARG single-quoted for a shell.
+quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+list() {
+    local name dir real pid id state
+    while IFS='	' read -r name dir; do
+        real=$(real_dir "$dir")
+        if [ -z "$real" ]; then
+            state='no such directory'
+        elif pid=$(running_pid "$name") && [ -n "$pid" ]; then
+            state="running, pid $pid"
+        elif id=$(last_session "$name" "$real") && [ -n "$id" ]; then
+            state="resumes $id"
+        else
+            state=new
+        fi
+        printf '%-20s %-40s %s\n' "$name" "$dir" "$state"
+    done < "$tmp/known"
+}
+
+table=$CLAUDE_SESSIONS
+mode=run
+batch=
+tmux=
+while getopts bf:hlnTt opt; do
+    case $opt in
+    b) batch=1 ;;
+    T | t)
+        # -T attaches to a tmux session there, -t also makes one.
+        [ -z "$tmux" ] || [ "$tmux" = "$opt" ] || { usage >&2; exit 2; }
+        tmux=$opt
+        ;;
+    f) table=$OPTARG ;;
+    h) usage; exit 0 ;;
+    l) mode=list ;;
+    n) mode=print ;;
+    *) usage >&2; exit 2 ;;
+    esac
+done
+# Whether the options ended with `--`, after which there is no session
+# name, only claude's arguments: the last word they took, unless it was
+# the table of an -f, alone or ending a cluster (-bf).
+dashdash=
+prev=
+i=1
+for arg; do
+    [ "$i" -lt "$OPTIND" ] || break
+    i=$((i + 1))
+    dashdash=
+    if [ "$arg" = -- ]; then
+        case $prev in
+        -*f) ;;
+        *) dashdash=1 ;;
+        esac
+    fi
+    prev=$arg
+done
+shift $((OPTIND - 1))
+
+if [ -n "${XDG_RUNTIME_DIR-}" ]; then
+    rundir=$XDG_RUNTIME_DIR/claude-session
+else
+    rundir=${TMPDIR:-/tmp}/claude-session-$(id -u)
+fi
+lock=
+held=
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/claude-session.XXXXXX")
+trap 'rm -rf -- "$tmp"
+    [ -z "$lock" ] || rmdir -- "$lock"
+    [ -z "$held" ] || rm -rf -- "$held"' EXIT
+trap 'exit 1' HUP INT TERM
+
+read_table
+
+if [ "$mode" = list ]; then
+    [ $# -eq 0 ] || { usage >&2; exit 2; }
+    known_all > "$tmp/known"
+    list
+    exit 0
+fi
+
+# The session, from the first argument unless `--` came first: NAME,
+# :LOCAL or NAME:LOCAL, an empty NAME being that of the current directory.
+spec=
+if [ -z "$dashdash" ]; then
+    case ${1-} in
+    '' | -*) ;;
+    *) spec=$1; shift ;;
+    esac
+fi
+name=${spec%%:*}
+local_name=
+case $spec in
+*:*)
+    local_name=${spec#*:}
+    [ -n "$local_name" ] || err "no local name after the colon: $spec"
+    ;;
+esac
+named=$name
+if [ -z "$name" ]; then
+    here
+else
+    dir=$(find_dir "$name")
+    [ -n "$dir" ] || approx "$name"
+fi
+real=$(real_dir "$dir")
+[ -n "$real" ] || err "$name: no such directory: $dir"
+
+if [ -z "$local_name" ]; then
+    [ -z "$tmux" ] || tmux_attach "$name"
+    pid=$(running_pid "$name")
+    [ -z "$pid" ] || ask_local "$name" "$pid"
+fi
+session=$name
+if [ -n "$local_name" ]; then
+    case $local_name in
+    *[!A-Za-z0-9._-]*) err "a local name is letters, digits, . _ -" ;;
+    esac
+    session=$name:$local_name
+    [ -z "$tmux" ] || tmux_attach "$session"
+    pid=$(running_pid "$session")
+    [ -z "$pid" ] || die 3 "$session is already running, pid $pid"
+fi
+
+# With -t, the session runs in tmux, this script again: on its name when
+# one was given, else from its directory, which infers it again.
+if [ "$tmux" = t ]; then
+    if [ -n "$named" ]; then
+        tmux_start "$session" "$real" "$session" "$@"
+    elif [ -n "$local_name" ]; then
+        tmux_start "$session" "$real" ":$local_name" "$@"
+    else
+        tmux_start "$session" "$real" -- "$@"
+    fi
+fi
+
+id=$(last_session "$session" "$real")
+text=$(prompt "$session" "$name" "$dir")
+
+if [ -n "$id" ]; then
+    set -- --resume "$id" -n "$session" --append-system-prompt "$text" "$@"
+else
+    set -- -n "$session" --append-system-prompt "$text" "$@"
+fi
+
+if [ "$mode" = print ]; then
+    printf 'cd %s && claude' "$(quote "$real")"
+    for arg; do
+        printf ' %s' "$(quote "$arg")"
+    done
+    printf '\n'
+    exit 0
+fi
+
+claim "$session" "$real"
+cd -- "$real" || exit 1
+# claude is waited for, not exec'd, so the session's lock lasts as long as
+# it does.  It handles the terminal's signals itself; this script only
+# outlives it to let the lock go.
+trap : HUP INT TERM
+rc=0
+claude "$@" || rc=$?
+exit "$rc"

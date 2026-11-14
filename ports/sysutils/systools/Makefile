@@ -36,7 +36,8 @@ DAV_PLIST_FILES=	bin/caldav \
 SHEBANG_FILES=	bin/caldav bin/carddav
 ruby_CMD=	${RUBY}
 
-PLIST_FILES=	bin/compositor-picom \
+PLIST_FILES=	bin/claude-session \
+		bin/compositor-picom \
 		bin/default-gateway \
 		bin/do-screenshot \
 		bin/is-docked \
@@ -58,6 +59,7 @@ PLIST_FILES=	bin/compositor-picom \
 		bin/with-gnu-make \
 		bin/zfs-prune-snapshots \
 		bin/zfs-snapshot \
+		share/man/man1/claude-session.1.gz \
 		share/man/man1/compositor-picom.1.gz \
 		share/man/man1/default-gateway.1.gz \
 		share/man/man1/do-screenshot.1.gz \

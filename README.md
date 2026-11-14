@@ -12,6 +12,7 @@ there is nothing to build.
 |---|---|---|
 | `caldav` | list, show, add, change, edit, import, delete and back up the events and tasks of a CalDAV calendar, and set its name, colour and description | Ruby 3.4 or later, with the `nokogiri` gem |
 | `carddav` | list, show, add, change, edit, import, delete and back up the contacts of a CardDAV address book | Ruby 3.4 or later, with the `nokogiri` gem |
+| `claude-session` | start or resume the Claude Code session that owns a directory, one named session per directory, its name from the repository's `CLAUDE.md`, else the git repository's, a table overriding, found by name, or part of one, from anywhere: resumes that name's newest conversation there, refuses a second copy, runs it in a tmux session of its name and attaches to it with `-t`, or only attaches to one with `-T`, offers a specialised `NAME:LOCAL` session beside one already running, and tells the session which directories the others own | `claude` (Claude Code); `tmux` for `-t` |
 | `compositor-picom` | run picom at an effect level -- tear, light or full -- remembered for the next login, refusing a software-rendered X server | `picom`; `glxinfo` to check the renderer |
 | `default-gateway` | print the gateway of the default route, IPv4 or IPv6, in a given FIB or table; a route with no gateway prints its interface | `route` (FreeBSD), `ip` (Linux) |
 | `do-screenshot` | screenshot the X11 desktop, a mouse-picked area or the active window (now or after a countdown) to a dated PNG, copied to the clipboard and announced; without a mode, a rofi menu asks, in a theme and with icons if given | `maim`; `xdotool` for a window; `xclip`, `notify-send` and `rofi` when present |
@@ -42,8 +43,9 @@ summarises it. Options are short ones only (`-r`, not `--recursive`). Exit
 status is 0 on success, 1 on failure and 2 on a usage error, except for
 `low-priority`, `with-gnu-make` and `term-title -e`, which run a command
 and return its own, `is-docked`, which answers with 0 (docked) or 1
-(not), and `pdf2jpg`, which exits 3 when a page stays over its byte
-cap.
+(not), `pdf2jpg`, which exits 3 when a page stays over its byte
+cap, and `claude-session`, which returns claude's own, and exits 3 when
+the session is already running and 4 when its name is not exact.
 
 Where a tool calls one kept in an sbin directory -- `zfs`, `route`,
 `ip`, `ifconfig`, `sysctl`, `idprio` -- it adds those directories to the
@@ -108,6 +110,14 @@ line per check.
   them against its own small server (`tests/dav-server.rb`), not
   against Cyrus, and skips them on a host without Ruby 3.4 and
   `nokogiri` -- the Debian userland here among them.
+- `claude-session` reads Claude Code's private files -- its registry of
+  running sessions and the titles in its transcripts -- whose format
+  Claude Code may change without notice; `-l` shows at a glance whether
+  it still reads them. A session started with plain `claude` is not
+  checked: it learns its repository's session only from the
+  `Claude session:` line of `CLAUDE.md`. A session never started is
+  found by name from elsewhere only under the roots (`~/Repos` by
+  default, one level deep) or in the table.
 - `zfs-snapshot` expires only what fell due since the day before. A day
   the job did not run leaves that day's expiries undone;
   `zfs-snapshot -t YYYY-MM-DD dataset` replays it.
