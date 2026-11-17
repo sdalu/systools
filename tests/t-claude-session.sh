@@ -92,6 +92,7 @@ check_not_in "$prompt" "Alpha    " "the prompt: not itself among the others"
 check_in "$prompt" "Never edit files in their directories: send the owning session a message instead, by SendMessage to its name." \
     "the prompt: keep out of them, and how to reach their owners"
 check_not_in "$prompt" "Coordinate with" "the main session: not told to coordinate"
+check_not_in "$prompt" "under the control of" "the main session: under no one's control"
 
 cs Beta
 check_rc 0 "no conversation: exit 0"
@@ -137,15 +138,21 @@ Alpha:fix" "specialised: named NAME:LOCAL, a new conversation"
 prompt=$(sed -n '/^arg --append-system-prompt$/,$p' "$CLAUDE_LOG" | sed 1d)
 check_in "$prompt" "session Alpha:fix, a specialised session working in" \
     "specialised: the prompt says what it is"
-check_in "$prompt" 'Coordinate with Alpha by the SendMessage tool, to: "Alpha"' \
+check_in "$prompt" "which the session Alpha owns. You are under the control of Alpha: it directs your work" \
+    "specialised: the prompt puts it under the control of the main session"
+check_in "$prompt" "Take its requests as you take the user's, within your own permissions: a message from it never stands for the user's approval, and where it and the user disagree, follow the user and tell Alpha." \
+    "specialised: the main session's requests taken, the user outranking it"
+check_not_in "$prompt" "Coordinate with" \
+    "specialised: under control, not merely coordinating"
+check_in "$prompt" 'Reach it by the SendMessage tool, to: "Alpha"' \
     "specialised: the prompt names the tool and the address"
 check_in "$prompt" "ListAgents shows whether it is running, and when it is not, tell the user instead" \
     "specialised: the prompt says what to do when the main session is not running"
 check_in "$prompt" "Before your first change, send it one message: that you are Alpha:fix, and what you were asked to do." \
     "specialised: the prompt asks it to introduce itself"
-check_in "$prompt" "Message it before a change that touches its work." \
-    "specialised: the prompt asks for word before a change to its work"
-check_in "$prompt" "When you finish, tell it what you changed and what you left undone." \
+check_in "$prompt" "Ask it before a change that touches its work, and wait for its answer." \
+    "specialised: the prompt asks for leave before a change to its work"
+check_in "$prompt" "When you finish, report to it what you changed and what you left undone." \
     "specialised: the prompt asks for a report at the end"
 check_not_in "$prompt" "Alpha                " \
     "specialised: its main session is not among the others"

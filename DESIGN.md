@@ -439,8 +439,14 @@ that a change of their format breaks the tool, as the README says.
 
 A session already running is not simply refused: the answer offered is
 a specialised session `NAME:LOCAL`, named so that it is plainly a second
-session in NAME's directory and told to coordinate with NAME, rather
-than a second copy of NAME, which would take itself for the owner. The
+session in NAME's directory, rather than a second copy of NAME, which
+would take itself for the owner. It is told that it is under NAME's
+control, not merely to coordinate with it: NAME owns the directory and
+directs the work done in it, so the specialised session takes NAME's
+requests as it takes the user's, asks before touching NAME's work and
+waits for the answer, and reports to it at the end. It stays within its
+own permissions, and the user outranks NAME: a peer's message is not
+the user's approval, as Claude Code itself holds. The
 script cannot tell NAME itself -- there is no command to send a session
 a message -- and NAME's prompt was fixed when it started, so the
 specialised session is told to do it: by SendMessage, named in the

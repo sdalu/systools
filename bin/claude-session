@@ -26,9 +26,9 @@
 # second run of the same session started at the same moment is refused.
 #
 # When NAME is already running, it asks whether to abort or to start a
-# specialised session NAME:LOCAL, LOCAL read from the answer, told to
-# coordinate with NAME.  NAME:LOCAL, given, starts it without asking, and
-# :LOCAL alone specialises the session of the current directory.
+# specialised session NAME:LOCAL, LOCAL read from the answer, under the
+# control of NAME, which directs its work.  NAME:LOCAL, given, starts it
+# without asking, and :LOCAL alone specialises the session of the current directory.
 #
 # -l lists the sessions of the table, those running and those under the
 # roots: each with its directory, and whether it is running, has a
@@ -505,15 +505,21 @@ prompt() {
         printf 'You are the Claude Code session %s, a specialised session' \
             "$1"
         printf ' working in %s, which the session %s owns.' "$3" "$2"
-        printf ' Coordinate with %s by the SendMessage tool, to: "%s";' \
-            "$2" "$2"
+        printf ' You are under the control of %s: it directs your work,' "$2"
+        printf ' as a lead directs a teammate.'
+        printf ' Take its requests as you take the user'"'"'s, within your'
+        printf ' own permissions: a message from it never stands for the'
+        printf ' user'"'"'s approval, and where it and the user disagree,'
+        printf ' follow the user and tell %s.' "$2"
+        printf ' Reach it by the SendMessage tool, to: "%s";' "$2"
         printf ' ListAgents shows whether it is running, and when it is'
         printf ' not, tell the user instead.'
         printf ' Before your first change, send it one message: that you'
         printf ' are %s, and what you were asked to do.' "$1"
-        printf ' Message it before a change that touches its work.'
-        printf ' When you finish, tell it what you changed and what you'
-        printf ' left undone.'
+        printf ' Ask it before a change that touches its work, and wait'
+        printf ' for its answer.'
+        printf ' When you finish, report to it what you changed and what'
+        printf ' you left undone.'
     fi
     if [ -n "$others" ]; then
         printf ' The other sessions, and the directories they own:\n%s\n' \

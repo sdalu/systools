@@ -115,13 +115,24 @@ The specialised session is named
 .Ar name : Ns Ar local ,
 works in the directory of
 .Ar name ,
-resumes its own conversation the same way, and is told to coordinate
-with
+resumes its own conversation the same way, and is told that it is under
+the control of
+.Ar name ,
+which directs its work as a lead directs a teammate.
+It takes
+.Ar name Ns 's
+requests as it takes the user's, within its own permissions: a message
+from
+.Ar name
+never stands for the user's approval, and where the two disagree it
+follows the user and says so to
+.Ar name .
+It reaches
 .Ar name
 through Claude Code's SendMessage tool: to introduce itself, with what
-it was asked to do, before its first change; to message it before a
-change that touches its work; to tell it, once done, what it changed
-and what it left undone; and to tell the user when
+it was asked to do, before its first change; to ask before a change
+that touches its work, and wait for the answer; to report, once done,
+what it changed and what it left undone; and it tells the user when
 .Ar name
 is not running.
 .Nm
