@@ -1,0 +1,679 @@
+#!/bin/sh
+#
+# upgrade-src.sh -- upgrade FreeBSD from /usr/src
+#
+# Rebuild and install world + kernel from /usr/src, following the
+# canonical sequence of UPDATING (COMMON ITEMS) in a single pass,
+# with one manual reboot at the end.  Builds run unattended; every
+# install step asks first.  Intended for minor/releng upgrades.
+#
+# Build and install can run on different machines sharing /usr/src
+# and /usr/obj (NFS, same paths): -b on the build host stops after
+# the build, touching nothing of its own system; -N on each target
+# installs from that build.  Same -s/-m on both sides.
+#
+#   ┌───────────────┐
+#   │   preflight   │  src revision + latest UPDATING entry; tmux/
+#   │               │  screen check; mount the boot FAT, loading
+#   └───────┬───────┘  msdosfs while modules still match the kernel
+#           ▼
+#   ┌───────────────┐
+#   │     build     │  make -jN buildworld, then buildkernel
+#   │               │  (-N skips both and reuses /usr/obj)
+#   └───────┬───────┘
+#           ▼
+#   ┌───────────────┐  [ask] create a ZFS boot environment first;
+#   │ installkernel │  re-secure the boot FAT mount, then
+#   │     [ask]     │  make installkernel (old → /boot/kernel.old)
+#   └───────┬───────┘
+#           ▼
+#   ┌───────────────┐  etcupdate -p; make installworld;
+#   │ installworld  │  etcupdate -B (+ resolve); [ask] delete-old;
+#   │     [ask]     │  warned against if the kernel was skipped
+#   └───────┬───────┘
+#           ▼
+#   ┌───────────────┐  only after installworld (loader.efi belongs
+#   │  EFI loader   │  to world); sha256-verified overwrite, then
+#   │     [ask]     │  secondary boot partitions (below)
+#   └───────┬───────┘
+#           ▼
+#   reboot, verify, make delete-old-libs
+#
+# The boot FAT partition is mounted -- kldload'ing msdosfs if needed
+# -- BEFORE installkernel, while the modules on disk still match the
+# running kernel; afterwards loading msdosfs may no longer be
+# possible and the new loader could not be copied.
+#
+# EFI loader update, for each candidate file (EFI/BOOT/boot<arch>.efi
+# and EFI/freebsd/loader.efi):
+#
+#   loader file found on the boot partition
+#   │
+#   ├── sha256 == new loader ──────▶ already up to date, no rewrite
+#   ├── sha256 == old loader ──────▶ replace it (old kept as .old)
+#   └── anything else ─────────────▶ show details + FreeBSD-loader
+#                                    check, ask before overwriting
+#
+# ("old loader" is /boot/loader.efi as hashed at script start, i.e.
+# before installworld replaces it.)  If no loader file exists at all,
+# offers to create EFI/BOOT/boot<arch>.efi.  Other efi/fat partitions
+# found by scanning gpart are then offered one by one:
+#
+#   other efi/fat partitions (gpart scan, primary excluded)
+#   │
+#   ├── same size as primary ─────▶ [ask] skip / copy loader / dd
+#   └── different or unknown ─────▶ [ask] skip / copy loader
+#
+# dd cloning refuses targets that are mounted (glabel aliases are
+# resolved to raw devices first).
+#
+# Run inside screen/tmux: buildworld takes hours on small machines.
+#
+# usage: upgrade-src.sh [-j njobs] [-b | -N] [-s src.conf] [-m make.conf]
+#                       [-l logfile] [-d]
+#   -j njobs   parallel make jobs (default: hw.ncpu)
+#   -b         build only: buildworld + buildkernel, then stop; the
+#              boot partition is not mounted and nothing is installed
+#   -N         install only: skip buildworld/buildkernel and install
+#              from the existing /usr/obj (a -b run, here or on the
+#              build host, or an interrupted run resumed)
+#   -s file    build and install with this src.conf (SRCCONF)
+#              instead of the default one
+#   -m file    build and install with this make.conf (__MAKE_CONF)
+#              instead of /etc/make.conf; KERNCONF is read from it
+#   -l file    record the run there instead of the default
+#              /var/log/upgrade-src/YYYYMMDD-HHMMSS.log
+#   -d         debug: trace every command the script runs (set -x)
+#
+# Every run is recorded by script(1): the build output, each prompt
+# and the answer typed, the -d trace, and the exit status, under a
+# header naming the host, the kernel and the command line -- a file
+# that is enough on its own to say what a run did.
+#
+# -s and -m reach every make the script runs, etcupdate's included,
+# through the environment.  A -N run must be given the same ones as
+# the build it resumes: installworld and delete-old read them too.
+#
+# Exit status: 0 done, 1 a step failed, 2 usage error.  Progress and
+# warnings go to stderr, the run's facts and results to stdout.
+
+# target: FreeBSD only (gpart, glabel, bectl, kldload, etcupdate)
+#
+# set -e is left off on purpose: some commands may fail without
+# ending the run (umount, rmdir, etcupdate resolve, a remount try);
+# run() and die() stop it wherever a failure must.
+
+# shellcheck disable=SC3043 # local: not POSIX, but FreeBSD sh has it
+set -u
+
+SRCDIR=/usr/src
+NJOBS=$(sysctl -n hw.ncpu)
+SKIP_BUILD=no
+BUILD_ONLY=no
+OPT_SRCCONF=
+OPT_MAKECONF=
+OPT_LOG=
+DEBUG=no
+ARGS="$*"
+
+usage() { sed -n '/^# usage:/,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+
+while getopts bdj:l:Nm:s:h opt; do
+	case "$opt" in
+	b) BUILD_ONLY=yes ;;
+	d) DEBUG=yes ;;
+	l) OPT_LOG=$OPTARG ;;
+	j) NJOBS=$OPTARG ;;
+	N) SKIP_BUILD=yes ;;
+	m) OPT_MAKECONF=$OPTARG ;;
+	s) OPT_SRCCONF=$OPTARG ;;
+	*) usage ;;
+	esac
+done
+# no operands: one would be silently ignored, here and in the
+# recorded copy that is passed the same arguments
+[ "$OPTIND" -gt "$#" ] || usage
+[ "$BUILD_ONLY" = yes ] && [ "$SKIP_BUILD" = yes ] && usage
+case "$NJOBS" in
+''|*[!0-9]*|0) usage ;;
+esac
+
+die()  { echo "ERROR: $*" >&2; exit 1; }
+log()  { echo >&2; echo "=== [$(date '+%H:%M:%S')] $*" >&2; }
+say()  { echo "--> $*" >&2; }
+run()  {
+	echo ">>> [$(date '+%H:%M:%S')] $*" >&2
+	"$@" || die "command failed: $*"
+}
+ask()  {	# ask "question" [default_no]
+	local _ans
+	printf '%s [y/N] ' "$1"
+	read -r _ans
+	case "$_ans" in [Yy]*) return 0 ;; *) return 1 ;; esac
+}
+
+[ "$(id -u)" -eq 0 ] || die "must be run as root"
+
+# The run restarts itself under script(1), which records it whole;
+# UPGRADE_SRC_LOG tells the recorded copy it is the one to do the
+# work.  The cwd is still the caller's, so relative paths in the
+# arguments mean what they meant.
+if [ -z "${UPGRADE_SRC_LOG:-}" ]; then
+	if [ -n "$OPT_LOG" ]; then
+		case "$OPT_LOG" in
+		/*) UPGRADE_SRC_LOG=$OPT_LOG ;;
+		*)  UPGRADE_SRC_LOG=$PWD/$OPT_LOG ;;
+		esac
+	else
+		UPGRADE_SRC_LOG=/var/log/upgrade-src/$(date '+%Y%m%d-%H%M%S').log
+	fi
+	mkdir -p "$(dirname "$UPGRADE_SRC_LOG")" \
+	    || die "cannot create $(dirname "$UPGRADE_SRC_LOG")"
+	export UPGRADE_SRC_LOG
+	echo "Recording this run in $UPGRADE_SRC_LOG" >&2
+	script -q -t 1 "$UPGRADE_SRC_LOG" /bin/sh "$0" "$@"
+	_status=$?
+	echo "Run recorded in $UPGRADE_SRC_LOG (exit status $_status)" >&2
+	exit "$_status"
+fi
+
+echo "=== upgrade-src.sh run"
+echo "Started        : $(date '+%Y-%m-%d %H:%M:%S %z')"
+echo "Host           : $(hostname)"
+echo "Kernel         : $(uname -a)"
+echo "Command        : $0 $ARGS"
+echo "Log            : $UPGRADE_SRC_LOG"
+# $? is taken first: the echo after it would reset it to 0
+on_exit() {
+	local _rc=$?
+	echo
+	echo "=== [$(date '+%H:%M:%S')] exit status $_rc"
+}
+trap on_exit EXIT
+
+if [ "$DEBUG" = yes ]; then
+	PS4='+ '
+	set -x
+fi
+
+[ -r "$SRCDIR/Makefile" ] || die "$SRCDIR does not look like a source tree"
+
+# An alternative src.conf/make.conf is resolved to an absolute path
+# now, before the cd to $SRCDIR, and exported: share/mk sets both
+# with ?=, so the environment wins in every make below.  A missing
+# file is an error, not a silent fall back to the default.
+if [ -n "$OPT_SRCCONF" ]; then
+	[ -f "$OPT_SRCCONF" ] && [ -r "$OPT_SRCCONF" ] \
+	    || die "src.conf not readable: $OPT_SRCCONF"
+	SRCCONF=$(realpath "$OPT_SRCCONF") || die "cannot resolve $OPT_SRCCONF"
+	export SRCCONF
+fi
+if [ -n "$OPT_MAKECONF" ]; then
+	[ -f "$OPT_MAKECONF" ] && [ -r "$OPT_MAKECONF" ] \
+	    || die "make.conf not readable: $OPT_MAKECONF"
+	__MAKE_CONF=$(realpath "$OPT_MAKECONF") \
+	    || die "cannot resolve $OPT_MAKECONF"
+	export __MAKE_CONF
+fi
+
+# The same settings, as a prefix for a command the user runs later
+MAKE_ENV=
+[ -n "${SRCCONF:-}" ] && MAKE_ENV="SRCCONF=$SRCCONF "
+[ -n "${__MAKE_CONF:-}" ] && MAKE_ENV="${MAKE_ENV}__MAKE_CONF=$__MAKE_CONF "
+
+# ---------------------------------------------------------------- boot setup
+
+# EFI removable-media loader name for this architecture
+case "$(uname -m)" in
+	amd64)		BOOTEFI=bootx64.efi  ;;
+	arm64|aarch64)	BOOTEFI=bootaa64.efi ;;
+	i386)		BOOTEFI=bootia32.efi ;;
+	riscv*)		BOOTEFI=bootriscv64.efi ;;
+	*)		BOOTEFI= ;;
+esac
+
+# Primary boot FAT filesystem: /boot/msdos (RPi-style) or /boot/efi (ESP)
+BOOTFS=
+for _d in /boot/msdos /boot/efi; do
+	if awk -v m="$_d" '$1 !~ /^#/ && $2 == m { found=1 } END { exit !found }' \
+	       /etc/fstab \
+	   || mount | grep -q " on $_d "; then
+		BOOTFS=$_d
+		break
+	fi
+done
+
+# Hash the CURRENT /boot/loader.efi now, before installworld replaces
+# it: it is the only reliable reference to recognize the previous
+# loader on the EFI partition(s).  A file merely named
+# bootaa64.efi/bootx64.efi could belong to another OS or firmware.
+OLDLOADER_SHA=
+[ -f /boot/loader.efi ] && OLDLOADER_SHA=$(sha256 -q /boot/loader.efi)
+
+bootfs_mounted() {
+	[ -n "$BOOTFS" ] && mount | grep -q " on $BOOTFS "
+}
+
+# Verify that $1 -- the file we are about to overwrite -- really is the
+# previous FreeBSD loader, by comparing its sha256 against the hash
+# taken at startup.  On mismatch, inspect it and let the user decide.
+verify_old_loader() {
+	if [ -n "$OLDLOADER_SHA" ] \
+	   && [ "$(sha256 -q "$1")" = "$OLDLOADER_SHA" ]; then
+		say "$1 matches the previous /boot/loader.efi"
+		return 0
+	fi
+	echo "WARNING: $1 does NOT match the previous /boot/loader.efi:" >&2
+	ls -l "$1"
+	if grep -aq FreeBSD "$1"; then
+		echo "         (content does look like a FreeBSD EFI loader," >&2
+		echo "          possibly from an older release or another copy)" >&2
+	else
+		echo "         (content does NOT look like a FreeBSD loader --" >&2
+		echo "          possibly another OS or a firmware component!)" >&2
+	fi
+	ask "Overwrite it anyway?"
+}
+
+# Mount the boot FAT partition, loading msdosfs first if needed.
+# MUST be called (and succeed) before installkernel: afterwards the
+# modules on disk belong to the new kernel and kldload'ing msdosfs
+# against the running (old) kernel may fail or misbehave.  Aborts on
+# failure so the kernel is never installed with an unmountable boot
+# partition.
+ensure_bootfs() {
+	[ -n "$BOOTFS" ] || {
+		echo "WARNING: no /boot/msdos or /boot/efi entry found;" >&2
+		echo "         EFI loader will NOT be updated." >&2
+		return 0
+	}
+	say "Checking that boot partition $BOOTFS is mounted"
+	bootfs_mounted && { say "$BOOTFS is mounted"; return 0; }
+	say "$BOOTFS not mounted: loading msdosfs.ko (must happen while"
+	say "the on-disk modules still match the running kernel)"
+	kldload -n msdosfs || die "cannot load msdosfs.ko"
+	say "Mounting $BOOTFS"
+	run mount "$BOOTFS"
+}
+
+# Post-installkernel variant: never kldload (on-disk modules no longer
+# match the running kernel).  Counts on the mount -- or the msdosfs
+# module left resident in memory -- secured by ensure_bootfs earlier.
+check_bootfs() {
+	say "Verifying boot partition $BOOTFS is still mounted"
+	[ -n "$BOOTFS" ] || return 1
+	bootfs_mounted && return 0
+	say "$BOOTFS was unmounted: trying to remount (without kldload)"
+	mount "$BOOTFS" 2>/dev/null && return 0
+	echo "WARNING: $BOOTFS is no longer mounted and cannot be remounted" >&2
+	echo "         (new kernel's msdosfs.ko cannot be loaded now)." >&2
+	echo "         Copy /boot/loader.efi to the EFI partition manually" >&2
+	echo "         after the reboot." >&2
+	return 1
+}
+
+# Device (without /dev/) backing the primary boot filesystem
+bootfs_device() {
+	local _src _dev
+	_src=$(mount -p | awk -v m="$BOOTFS" '$2 == m { print $1 }')
+	_dev=${_src#/dev/}
+	case "$_dev" in
+	*/*)	# glabel name (msdosfs/LABEL, gpt/..., label/...)
+		glabel status | awk -v l="$_dev" '$1 == l { print $3 }' ;;
+	*)	echo "$_dev" ;;
+	esac
+}
+
+# True if device $1 (without /dev/) is mounted, directly or through a
+# glabel alias: mount(8) shows the label (/dev/msdosfs/FOO), not the
+# raw device, so a plain grep on the device name is not enough.
+dev_is_mounted() {
+	local _s _rest _d
+	while read -r _s _rest; do
+		_d=${_s#/dev/}
+		case "$_d" in
+		*/*) _d=$(glabel status \
+		          | awk -v l="$_d" '$1 == l { print $3 }') ;;
+		esac
+		[ "$_d" = "$1" ] && return 0
+	done <<-EOF
+	$(mount -p)
+	EOF
+	return 1
+}
+
+# Copy the freshly installed /boot/loader.efi into an EFI tree ($1 = mountpoint)
+update_loader() {
+	local _mp="$1" _done=no _newsha _f
+	say "Looking for EFI loaders to update under $_mp/EFI"
+	_newsha=$(sha256 -q /boot/loader.efi)
+	for _f in "$_mp/EFI/BOOT/$BOOTEFI" "$_mp/EFI/freebsd/loader.efi"; do
+		[ -f "$_f" ] || continue
+		if [ "$(sha256 -q "$_f")" = "$_newsha" ]; then
+			say "$_f is already identical to the new loader" \
+			    "-- nothing to do"
+			_done=yes
+			continue
+		fi
+		if ! verify_old_loader "$_f"; then
+			say "Leaving $_f untouched"
+			_done=yes	# found but declined: no create offer
+			continue
+		fi
+		say "Updating $_f (old one saved as .old)"
+		# the new loader is written beside the live one first: a copy
+		# that runs out of space must not leave a truncated loader
+		# where the firmware looks for it
+		if ! cp /boot/loader.efi "$_f.new"; then
+			rm -f "$_f.new"
+			die "cannot write $_f.new (space on $_mp?); $_f left untouched"
+		fi
+		run mv "$_f" "$_f.old"
+		run mv "$_f.new" "$_f"
+		_done=yes
+	done
+	if [ "$_done" = no ]; then
+		echo "WARNING: no EFI loader found under $_mp/EFI" >&2
+		if [ -n "$BOOTEFI" ] && ask "Create $_mp/EFI/BOOT/$BOOTEFI?"; then
+			run mkdir -p "$_mp/EFI/BOOT"
+			run cp /boot/loader.efi "$_mp/EFI/BOOT/$BOOTEFI"
+		fi
+	fi
+}
+
+# List efi/fat partitions other than the primary boot device
+other_boot_parts() {
+	gpart show -p 2>/dev/null \
+	    | awk -v skip="$1" '($4 == "efi" || $4 ~ /^fat(16|32)/) \
+	                        && $3 != skip { print $3 }'
+}
+
+# Offer to sync secondary boot partitions: skip / copy loader / dd clone
+handle_other_boot_parts() {
+	local _pri _prisize _found _p _size _dd_ok _hint _choices _keys _act
+	local _tmp _dd_done
+	_pri=$(bootfs_device)
+	[ -n "$_pri" ] || return 0
+	_prisize=$(diskinfo "/dev/$_pri" 2>/dev/null | awk '{ print $3 }')
+
+	say "Scanning other disks for efi/fat boot partitions (primary: $_pri)"
+	_found=$(other_boot_parts "$_pri")
+	[ -n "$_found" ] || { say "No other boot partition found"; return 0; }
+
+	# fd 3 carries the list: the prompts in the loop read stdin
+	while read -r _p <&3; do
+		_size=$(diskinfo "/dev/$_p" 2>/dev/null | awk '{ print $3 }')
+		# dd cloning is only proposed between same-size partitions
+		if [ -n "$_size" ] && [ "$_size" = "$_prisize" ]; then
+			_dd_ok=yes
+			_hint="same size as $_pri: a dd clone is likely what you want"
+			_choices='[s]kip, copy [l]oader, [d]d clone'
+			_keys='s/l/d'
+		else
+			_dd_ok=no
+			[ -z "$_size" ] || [ -z "$_prisize" ] \
+			    && _hint="size unknown: loader copy or skip" \
+			    || _hint="different size than $_pri: loader copy or skip"
+			_choices='[s]kip, copy [l]oader'
+			_keys='s/l'
+		fi
+
+		echo >&2
+		echo "Found another boot partition: $_p ($_hint)" >&2
+		printf '  %s from %s? [%s] ' "$_choices" "$_pri" "$_keys"
+		read -r _act
+		case "$_act" in
+		[dD])
+			if [ "$_dd_ok" = no ]; then
+				echo "  dd only offered for same-size" \
+				     "partitions -- skipped" >&2
+				continue
+			fi
+			if dev_is_mounted "$_p"; then
+				echo "  $_p is mounted, refusing to dd -- skipped" >&2
+				continue
+			fi
+			if ask "Really overwrite /dev/$_p with /dev/$_pri?"; then
+				# read-only flushes what the loader copy left in
+				# memory and marks the volume clean: a clone of a
+				# rw mount is stale or flagged dirty
+				say "Remounting $BOOTFS read-only for a clean clone"
+				run mount -u -o ro "$BOOTFS"
+				say "Cloning /dev/$_pri onto /dev/$_p with dd"
+				_dd_done=yes
+				dd if="/dev/$_pri" of="/dev/$_p" bs=1m || _dd_done=no
+				run mount -u -o rw "$BOOTFS"
+				[ "$_dd_done" = yes ] || die "dd onto /dev/$_p failed"
+			fi
+			;;
+		[lL])
+			say "Temporarily mounting /dev/$_p to copy the loader"
+			_tmp=$(mktemp -d) || die "mktemp failed"
+			if mount_msdosfs "/dev/$_p" "$_tmp"; then
+				update_loader "$_tmp"
+				say "Unmounting /dev/$_p"
+				umount "$_tmp"
+			else
+				echo "  cannot mount /dev/$_p -- skipped" >&2
+			fi
+			rmdir "$_tmp"
+			;;
+		*)	echo "  skipped" >&2 ;;
+		esac
+	done 3<<-EOF
+	$_found
+	EOF
+}
+
+# ----------------------------------------------------------------- preflight
+
+cd "$SRCDIR" || die "cannot cd $SRCDIR"
+
+log "Preflight"
+echo "Running system : $(uname -sr) ($(uname -m))"
+echo "Source tree    : $SRCDIR -- $(git describe 2>/dev/null \
+                                    || git rev-parse --short HEAD 2>/dev/null \
+                                    || echo 'not a git checkout')"
+echo "Latest UPDATING entry:"
+awk '/^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]:/ { if (seen++) exit } seen' \
+    UPDATING | sed 's/^/    /'
+echo
+case "$BUILD_ONLY$SKIP_BUILD" in
+yesno)	echo "Mode           : build only (-b)" ;;
+noyes)	echo "Mode           : install only (-N)" ;;
+*)	echo "Mode           : build and install" ;;
+esac
+echo "Make jobs      : -j$NJOBS"
+# what make will read: -s/-m, or a value already in the environment
+if [ -n "${SRCCONF:-}" ]; then
+	echo "src.conf       : $SRCCONF"
+elif [ -f "$SRCDIR/src.conf" ]; then
+	echo "src.conf       : $SRCDIR/src.conf (default)"
+else
+	echo "src.conf       : /etc/src.conf (default, if present)"
+fi
+if [ -n "${__MAKE_CONF:-}" ]; then
+	echo "make.conf      : $__MAKE_CONF"
+else
+	echo "make.conf      : /etc/make.conf (default, if present)"
+fi
+echo "Boot partition : ${BOOTFS:-NONE DETECTED}"
+echo
+echo "Read $SRCDIR/UPDATING for special instructions before proceeding."
+
+# Warn if not running inside tmux/screen: the build takes hours and
+# would die with the ssh session.  The process tree decides, not
+# $TERM (ssh carries the client's, tmux-256color included, to a host
+# running no tmux) nor $TMUX/$STY (sudo drops both).
+in_multiplexer() {
+	local _pid=$$
+	while [ -n "$_pid" ] && [ "$_pid" -gt 1 ]; do
+		case "$(ps -o comm= -p "$_pid")" in
+		tmux*|screen*) return 0 ;;
+		esac
+		_pid=$(ps -o ppid= -p "$_pid" | tr -d ' ')
+	done
+	return 1
+}
+if ! in_multiplexer; then
+	echo >&2
+	echo "WARNING: not running inside tmux/screen;" >&2
+	echo "         a dropped connection will kill the build." >&2
+	ask "Continue anyway?" || exit 0
+fi
+
+# An install-only run checks the build it installs from before any
+# question: a missing /usr/obj (NFS not mounted, other -s/-m than the
+# build used) fails here, not after a boot environment was made.
+if [ "$SKIP_BUILD" = yes ]; then
+	OBJTOP=$(make -V OBJTOP) || die "cannot ask make for OBJTOP"
+	[ -d "$OBJTOP" ] || die "no build at $OBJTOP (is /usr/obj mounted?)"
+	_kconf=$(make -V KERNCONF)
+	_kconf=${_kconf%% *}
+	_kconf=${_kconf:-GENERIC}
+	[ -f "$OBJTOP/sys/$_kconf/kernel" ] \
+	    || die "no $_kconf kernel built under $OBJTOP/sys" \
+	           "(KERNCONF differs from the build's?)"
+	say "Installing from $OBJTOP (kernel $_kconf)"
+fi
+
+if [ "$BUILD_ONLY" = yes ]; then
+	ask "Proceed with the build?" || exit 0
+else
+	ask "Proceed with the upgrade?" || exit 0
+
+	# Mount the boot FAT now, while the running kernel still has its
+	# modules.
+	say "Securing the boot partition mount before anything else"
+	ensure_bootfs
+fi
+
+# --------------------------------------------------------------------- build
+
+if [ "$SKIP_BUILD" = no ]; then
+	log "buildworld (-j$NJOBS)"
+	say "Building the userland -- this is the long part (hours)"
+	run make "-j$NJOBS" buildworld
+	say "buildworld finished at $(date '+%H:%M:%S')"
+
+	log "buildkernel (-j$NJOBS)"
+	say "Building the kernel (KERNCONF from" \
+	    "${__MAKE_CONF:-/etc/make.conf}, if set)"
+	run make "-j$NJOBS" buildkernel
+	say "buildkernel finished at $(date '+%H:%M:%S')"
+else
+	log "Skipping buildworld/buildkernel (-N): reusing existing /usr/obj"
+fi
+
+if [ "$BUILD_ONLY" = yes ]; then
+	_install="$0 -N"
+	[ -n "$OPT_SRCCONF" ] && _install="$_install -s $SRCCONF"
+	[ -n "$OPT_MAKECONF" ] && _install="$_install -m $__MAKE_CONF"
+	log "Done (build only)"
+	echo "Install on each target, with $SRCDIR and /usr/obj mounted at"
+	echo "the same paths:  $_install"
+	exit 0
+fi
+
+# --------------------------------------------------------------- installations
+
+KERNEL_INSTALLED=no
+WORLD_INSTALLED=no
+
+log "Kernel installation"
+if ask "Install the new kernel?"; then
+	if command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
+		_be="$(uname -r)-pre-upgrade-$(date +%Y%m%d)"
+		if bectl list -H 2>/dev/null \
+		   | awk -v b="$_be" '$1 == b { found=1 } END { exit !found }'
+		then
+			say "Boot environment '$_be' already exists -- keeping it"
+		else
+			say "A ZFS boot environment snapshots the current system"
+			say "as a rollback point (loader/firmware on the FAT"
+			say "partition excluded)"
+			ask "Create boot environment '$_be' first?" \
+			    && run bectl create "$_be"
+		fi
+	fi
+	say "Last check of the boot partition BEFORE replacing the kernel:"
+	say "after installkernel the new msdosfs.ko may not load anymore"
+	ensure_bootfs
+	say "Installing the new kernel (old one kept as /boot/kernel.old)"
+	run make installkernel
+	KERNEL_INSTALLED=yes
+else
+	say "Kernel installation skipped"
+fi
+
+log "World installation"
+DO_WORLD=no
+if ask "Install world (with etcupdate)?"; then
+	DO_WORLD=yes
+	if [ "$KERNEL_INSTALLED" = no ]; then
+		echo "WARNING: the new kernel was NOT installed; a world newer" >&2
+		echo "         than the running kernel may not work (UPDATING:" >&2
+		echo "         always install the kernel first)." >&2
+		ask "Install world anyway?" || DO_WORLD=no
+	fi
+fi
+if [ "$DO_WORLD" = yes ]; then
+	say "Pre-installworld pass: updating files installworld depends on"
+	say "(new users/groups in /etc/passwd, /etc/group, ...)"
+	run etcupdate -p
+	say "Installing the new userland over the running system"
+	run make installworld
+	say "Merging the remaining /etc changes from the source tree"
+	run etcupdate -B
+	if etcupdate status 2>/dev/null | grep -q .; then
+		echo "etcupdate reports unresolved files -- starting resolver" >&2
+		etcupdate resolve
+	else
+		say "No etcupdate conflicts to resolve"
+	fi
+	WORLD_INSTALLED=yes
+
+	ask "Run 'make delete-old' (removes obsolete files)?" \
+	    && run make -DBATCH_DELETE_OLD_FILES delete-old
+else
+	say "World installation skipped"
+fi
+
+# ---------------------------------------------------------------- EFI loader
+
+# loader.efi is installed by installworld (not installkernel), so this
+# comes last and only makes sense when world was installed
+if [ "$WORLD_INSTALLED" = yes ] && [ -n "$BOOTFS" ]; then
+	log "EFI loader update"
+	say "The new /boot/loader.efi must reach the boot partition or the"
+	say "system will boot the new kernel with the old loader"
+	if ask "Copy new /boot/loader.efi to $BOOTFS?" && check_bootfs; then
+		update_loader "$BOOTFS"
+		handle_other_boot_parts
+	else
+		say "EFI loader update skipped"
+	fi
+elif [ "$KERNEL_INSTALLED" = yes ] && [ -n "$BOOTFS" ]; then
+	log "EFI loader update"
+	say "World was not installed: /boot/loader.efi is unchanged,"
+	say "nothing to update on the boot partition"
+fi
+
+# ------------------------------------------------------------------- epilogue
+
+log "Done"
+if [ "$KERNEL_INSTALLED" = yes ] || [ "$WORLD_INSTALLED" = yes ]; then
+	cat <<-EOF
+	Next steps:
+	  1. reboot
+	  2. verify with: uname -a ; check services
+	  3. after things look good:
+	       cd $SRCDIR && ${MAKE_ENV}make delete-old-libs
+	     (may require rebuilding/reinstalling old 3rd-party packages first)
+	EOF
+else
+	_resume="$0 -N"
+	[ -n "$OPT_SRCCONF" ] && _resume="$_resume -s $SRCCONF"
+	[ -n "$OPT_MAKECONF" ] && _resume="$_resume -m $__MAKE_CONF"
+	echo "Nothing was installed; /usr/obj is ready for a later '$_resume' run."
+fi
