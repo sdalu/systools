@@ -91,6 +91,8 @@
 #              it as root@host inside a tmux session named
 #              upgrade-src, so a dropped ssh does not kill the
 #              build; -r again re-attaches to a run still going.
+#              At its end the session waits for Enter, so the
+#              last lines stay on screen.
 #              The other options are passed on, and their paths
 #              are the host's.
 #
@@ -106,9 +108,12 @@
 # A build records what it was made from beside the object tree
 # (<OBJTOP>.upgrade-src-stamp): the src commit, a hash of its local
 # changes and untracked files, the src.conf and make.conf in effect
-# with their hashes, and KERNCONF.  A -N run stops if any of them
-# differs now, or if that build did not finish.  A build without a
-# stamp is checked only on the commit its kernel names, then asked.
+# with their hashes, and KERNCONF, as they were when the build
+# started; a build during which they changed stops before finishing.
+# A -N run stops if any of them differs now, or if that build did
+# not finish.  A build without a stamp is checked only on the commit
+# its kernel names, then asked; so is a tree where git is not
+# installed, once the configuration lines match.
 #
 # Exit status: 0 done, 1 a step failed, 2 usage error.  Progress and
 # warnings go to stderr, the run's facts and results to stdout.  With
@@ -188,7 +193,8 @@ if [ -n "$REMOTE" ]; then
 	ssh "$_rhost" tmux has-session -t upgrade-src 2>/dev/null
 	case $? in
 	0)	# a new copy must not replace the script a run is reading
-		echo "A run is already going on $REMOTE: re-attaching" \
+		echo "A session upgrade-src exists on $REMOTE (a run going," \
+		     "or one finished and waiting for Enter): re-attaching" \
 		     "(the options given now are ignored)" >&2
 		exec ssh -t "$_rhost" tmux attach-session -t upgrade-src ;;
 	255)	die "cannot ssh to $_rhost" ;;
@@ -202,6 +208,11 @@ if [ -n "$REMOTE" ]; then
 	[ -n "$OPT_MAKECONF" ] && _rcmd="$_rcmd -m $(shquote "$OPT_MAKECONF")"
 	[ -n "$OPT_LOG" ] && _rcmd="$_rcmd -l $(shquote "$OPT_LOG")"
 	[ "$DEBUG" = yes ] && _rcmd="$_rcmd -d"
+	# the session ends with the run, and tmux then clears the screen:
+	# wait for Enter so its last lines can be read.  sh -c, as tmux
+	# runs the command with root's shell.
+	_rcmd="$_rcmd; echo; printf 'Run finished: press Enter to close. '; read _"
+	_rcmd="sh -c $(shquote "$_rcmd")"
 	echo "Copying this script to $_rhost:$_rscript" >&2
 	scp -q "$0" "$_rhost:$_rscript.new" || die "cannot copy to $_rhost"
 	# one line: csh cannot quote a newline
@@ -580,10 +591,18 @@ handle_other_boot_parts() {
 
 cd "$SRCDIR" || die "cannot cd $SRCDIR"
 
+# safe.directory: git refuses a tree owned by another user than the
+# one running it, and the tree is read, never written, here
+srcgit() { git -c safe.directory="$SRCDIR" -C "$SRCDIR" "$@"; }
+have_git() {
+	command -v git >/dev/null 2>&1 \
+	    && srcgit rev-parse --git-dir >/dev/null 2>&1
+}
+
 log "Preflight"
 echo "Running system : $(uname -sr) ($(uname -m))"
-echo "Source tree    : $SRCDIR -- $(git describe 2>/dev/null \
-                                    || git rev-parse --short HEAD 2>/dev/null \
+echo "Source tree    : $SRCDIR -- $(srcgit describe 2>/dev/null \
+                                    || srcgit rev-parse --short HEAD 2>/dev/null \
                                     || echo 'not a git checkout')"
 echo "Latest UPDATING entry:"
 awk '/^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]:/ { if (seen++) exit } seen' \
@@ -643,8 +662,6 @@ OBJTOP=$(make -V OBJTOP) || die "cannot ask make for OBJTOP"
 # beside the object tree, not in it: no clean step reaches it there
 STAMP=$OBJTOP.upgrade-src-stamp
 
-srcgit() { git -c safe.directory="$SRCDIR" -C "$SRCDIR" "$@"; }
-
 # What an install from /usr/obj depends on besides /usr/obj itself,
 # one "key value" line each.  installworld, delete-old and etcupdate
 # read the tree's Makefiles, obsolete-file lists and /etc, so the
@@ -653,8 +670,7 @@ srcgit() { git -c safe.directory="$SRCDIR" -C "$SRCDIR" "$@"; }
 # and KERNCONF.
 src_state() {
 	local _f _v
-	if command -v git >/dev/null 2>&1 \
-	   && srcgit rev-parse --git-dir >/dev/null 2>&1; then
+	if have_git; then
 		echo "commit $(srcgit rev-parse HEAD)"
 		echo "changes $({ srcgit diff --binary HEAD
 		                  srcgit ls-files -o --exclude-standard \
@@ -675,32 +691,54 @@ src_state() {
 	echo "KERNCONF $(make -V KERNCONF)"
 }
 
-# state is "building" from the start of a build, "complete" at its end
+# Stamp "state $1" over BUILD_STATE, the src_state taken when the
+# build started: "building" then, "complete" at its end
 write_stamp() {
-	{ echo "state $1"; src_state; } > "$STAMP.new" \
+	{ echo "state $1"; printf '%s\n' "$BUILD_STATE"; } > "$STAMP.new" \
 	    || die "cannot write $STAMP.new"
 	mv -f "$STAMP.new" "$STAMP" || die "cannot write $STAMP"
+}
+
+# Compare a recorded state ($1) with the one now ($2), each without
+# the lines matching $3 (an ERE; ^$ keeps them all); a difference is
+# shown and returns 1
+same_state() {
+	local _tmp _rc=0
+	_tmp=$(mktemp -d) || die "mktemp failed"
+	printf '%s\n' "$1" | grep -Ev "$3" > "$_tmp/build"
+	printf '%s\n' "$2" | grep -Ev "$3" > "$_tmp/now"
+	diff -u -L build -L now "$_tmp/build" "$_tmp/now" >&2 || _rc=1
+	rm -rf "$_tmp"
+	return "$_rc"
 }
 
 # -N: the tree and configuration must be those the build was made
 # from.  A build without a stamp (made by hand, or by an older copy
 # of this script) is checked on the commit its kernel names, which
-# cannot see local changes nor -s/-m: a warning and a question.
+# cannot see local changes nor -s/-m: a warning and a question.  So
+# is a tree here without git: its configuration lines still must
+# match.
 check_build_source() {
-	local _tmp _built _head
+	local _built _head _recorded
 	if [ -f "$STAMP" ]; then
 		say "Checking $SRCDIR and the configuration against $STAMP"
 		[ "$(sed -n 1p "$STAMP")" = "state complete" ] \
 		    || die "the last build did not finish ($STAMP)"
-		_tmp=$(mktemp -d) || die "mktemp failed"
-		sed 1d "$STAMP" > "$_tmp/build"
-		src_state > "$_tmp/now"
-		if ! diff -u -L build -L now "$_tmp/build" "$_tmp/now" >&2; then
-			rm -rf "$_tmp"
-			die "$SRCDIR or the configuration changed since the build" \
-			    "(lines above); rebuild, or restore them as built"
+		_recorded=$(sed 1d "$STAMP")
+		if ! have_git && printf '%s\n' "$_recorded" \
+		                 | grep -q '^commit [0-9a-f]'; then
+			same_state "$_recorded" "$(src_state)" '^(commit|changes) ' \
+			    || die "the configuration changed since the build" \
+			           "(lines above); rebuild, or restore it as built"
+			echo "WARNING: git is not usable on $SRCDIR here: the tree" >&2
+			echo "         cannot be checked against the build's" >&2
+			echo "         $(printf '%s\n' "$_recorded" | grep '^commit ')" >&2
+			ask "Install from this build anyway?" || exit 0
+			return 0
 		fi
-		rm -rf "$_tmp"
+		same_state "$_recorded" "$(src_state)" '^$' \
+		    || die "$SRCDIR or the configuration changed since the build" \
+		           "(lines above); rebuild, or restore them as built"
 		say "Source tree and configuration match the build"
 		return 0
 	fi
@@ -760,6 +798,7 @@ fi
 
 if [ "$SKIP_BUILD" = no ]; then
 	run mkdir -p "$(dirname "$OBJTOP")"
+	BUILD_STATE=$(src_state)
 	write_stamp building
 	log "buildworld (-j$NJOBS)"
 	say "Building the userland -- this is the long part (hours)"
@@ -771,6 +810,11 @@ if [ "$SKIP_BUILD" = no ]; then
 	    "${__MAKE_CONF:-/etc/make.conf}, if set)"
 	run make "-j$NJOBS" buildkernel
 	say "buildkernel finished at $(date '+%H:%M:%S')"
+	# the build read the tree over hours: one that moved meanwhile was
+	# built from neither state, and the stamp stays at "building"
+	same_state "$BUILD_STATE" "$(src_state)" '^$' \
+	    || die "$SRCDIR or the configuration changed during the build" \
+	           "(lines above); rebuild from a tree left alone"
 	write_stamp complete
 	say "Build recorded in $STAMP"
 else
