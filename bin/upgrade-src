@@ -70,7 +70,7 @@
 # Run inside screen/tmux: buildworld takes hours on small machines.
 #
 # usage: upgrade-src.sh [-j njobs] [-b | -N] [-s src.conf] [-m make.conf]
-#                       [-l logfile] [-d]
+#                       [-l logfile] [-d] [-r host]
 #   -j njobs   parallel make jobs (default: hw.ncpu)
 #   -b         build only: buildworld + buildkernel, then stop; the
 #              boot partition is not mounted and nothing is installed
@@ -84,6 +84,12 @@
 #   -l file    record the run there instead of the default
 #              /var/log/upgrade-src/YYYYMMDD-HHMMSS.log
 #   -d         debug: trace every command the script runs (set -x)
+#   -r host    run on host instead: copy this script there and run
+#              it as root@host inside a tmux session named
+#              upgrade-src, so a dropped ssh does not kill the
+#              build; -r again re-attaches to a run still going.
+#              The other options are passed on, and their paths
+#              are the host's.
 #
 # Every run is recorded by script(1): the build output, each prompt
 # and the answer typed, the -d trace, and the exit status, under a
@@ -95,7 +101,9 @@
 # the build it resumes: installworld and delete-old read them too.
 #
 # Exit status: 0 done, 1 a step failed, 2 usage error.  Progress and
-# warnings go to stderr, the run's facts and results to stdout.
+# warnings go to stderr, the run's facts and results to stdout.  With
+# -r, tmux does not pass the run's status back: it is in the log on
+# the host.
 
 # target: FreeBSD only (gpart, glabel, bectl, kldload, etcupdate)
 #
@@ -113,17 +121,20 @@ BUILD_ONLY=no
 OPT_SRCCONF=
 OPT_MAKECONF=
 OPT_LOG=
+OPT_NJOBS=
+REMOTE=
 DEBUG=no
 ARGS="$*"
 
 usage() { sed -n '/^# usage:/,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
-while getopts bdj:l:Nm:s:h opt; do
+while getopts bdj:l:Nm:r:s:h opt; do
 	case "$opt" in
 	b) BUILD_ONLY=yes ;;
 	d) DEBUG=yes ;;
 	l) OPT_LOG=$OPTARG ;;
-	j) NJOBS=$OPTARG ;;
+	j) NJOBS=$OPTARG; OPT_NJOBS=$OPTARG ;;
+	r) REMOTE=$OPTARG ;;
 	N) SKIP_BUILD=yes ;;
 	m) OPT_MAKECONF=$OPTARG ;;
 	s) OPT_SRCCONF=$OPTARG ;;
@@ -151,6 +162,45 @@ ask()  {	# ask "question" [default_no]
 	read -r _ans
 	case "$_ans" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
+# $1 as one single-quoted word for sh
+shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
+# -r: the work is done on the host, by a copy of this script run there
+# as root; this side only copies it, connects and re-attaches.  The
+# remote command is wrapped in sh -c because root's login shell may
+# be csh.
+if [ -n "$REMOTE" ]; then
+	case "$REMOTE" in
+	*@*) die "-r takes a host name: the run logs in as root" ;;
+	esac
+	_rhost=root@$REMOTE
+	_rscript=/var/tmp/upgrade-src.sh
+	ssh "$_rhost" tmux has-session -t upgrade-src 2>/dev/null
+	case $? in
+	0)	# a new copy must not replace the script a run is reading
+		echo "A run is already going on $REMOTE: re-attaching" \
+		     "(the options given now are ignored)" >&2
+		exec ssh -t "$_rhost" tmux attach-session -t upgrade-src ;;
+	255)	die "cannot ssh to $_rhost" ;;
+	esac
+	# only the options given: -j's default is the host's hw.ncpu
+	_rcmd="sh $_rscript"
+	[ -n "$OPT_NJOBS" ] && _rcmd="$_rcmd -j $(shquote "$OPT_NJOBS")"
+	[ "$BUILD_ONLY" = yes ] && _rcmd="$_rcmd -b"
+	[ "$SKIP_BUILD" = yes ] && _rcmd="$_rcmd -N"
+	[ -n "$OPT_SRCCONF" ] && _rcmd="$_rcmd -s $(shquote "$OPT_SRCCONF")"
+	[ -n "$OPT_MAKECONF" ] && _rcmd="$_rcmd -m $(shquote "$OPT_MAKECONF")"
+	[ -n "$OPT_LOG" ] && _rcmd="$_rcmd -l $(shquote "$OPT_LOG")"
+	[ "$DEBUG" = yes ] && _rcmd="$_rcmd -d"
+	echo "Copying this script to $_rhost:$_rscript" >&2
+	scp -q "$0" "$_rhost:$_rscript.new" || die "cannot copy to $_rhost"
+	# one line: csh cannot quote a newline
+	_remote="command -v tmux >/dev/null \
+	    || { echo 'ERROR: tmux is not installed on $REMOTE' >&2; exit 1; }; \
+	    mv -f $_rscript.new $_rscript \
+	    && exec tmux new-session -s upgrade-src $(shquote "$_rcmd")"
+	exec ssh -t "$_rhost" "sh -c $(shquote "$_remote")"
+fi
 
 [ "$(id -u)" -eq 0 ] || die "must be run as root"
 
