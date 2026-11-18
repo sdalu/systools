@@ -42,7 +42,10 @@
 # The boot FAT partition is mounted -- kldload'ing msdosfs if needed
 # -- BEFORE installkernel, while the modules on disk still match the
 # running kernel; afterwards loading msdosfs may no longer be
-# possible and the new loader could not be copied.
+# possible and the new loader could not be copied.  When /etc/fstab
+# names no /boot/msdos or /boot/efi, the EFI system partition on the
+# disk holding / (through its ZFS pool, labels and .eli) is offered
+# instead: mounted on /boot/efi for the run, unmounted on exit.
 #
 # EFI loader update, for each candidate file (EFI/BOOT/boot<arch>.efi
 # and EFI/freebsd/loader.efi):
@@ -243,6 +246,10 @@ echo "Log            : $UPGRADE_SRC_LOG"
 # $? is taken first: the echo after it would reset it to 0
 on_exit() {
 	local _rc=$?
+	if [ "${BOOTFS_TEMP:-no}" = yes ] && bootfs_mounted; then
+		echo "--> Unmounting $BOOTFS, mounted for this run only" >&2
+		umount "$BOOTFS"
+	fi
 	echo
 	echo "=== [$(date '+%H:%M:%S')] exit status $_rc"
 }
@@ -300,6 +307,41 @@ for _d in /boot/msdos /boot/efi; do
 	fi
 done
 
+# The EFI system partition on the disk(s) holding /, for a system
+# whose fstab names no boot filesystem: the first one found, the
+# others being offered later as secondary boot partitions.  Root on
+# ZFS is followed through its pool's leaf vdevs; a label or a .eli
+# is resolved to its partition, the partition to its disk.
+root_esp() {
+	local _src _v _p _disk
+	_src=$(mount -p | awk '$2 == "/" { print $1; exit }')
+	case "$_src" in
+	/dev/*) _v=$_src ;;
+	*)	_v=$(zpool list -vHP "${_src%%/*}" 2>/dev/null \
+		     | awk -F '\t' '$2 ~ /^\/dev\// { print $2 }') ;;
+	esac
+	for _p in $_v; do
+		_p=${_p#/dev/}
+		_p=${_p%.eli}
+		case "$_p" in
+		*/*) _p=$(glabel status | awk -v l="$_p" '$1 == l { print $3 }') ;;
+		esac
+		_disk=$(echo "$_p" | sed -E 's/(p[0-9]+|s[0-9]+[a-h]?)$//')
+		[ -n "$_disk" ] || continue
+		gpart show -p "$_disk" 2>/dev/null \
+		    | awk '$4 == "efi" { print $3; exit }' | grep . && return 0
+	done
+	return 1
+}
+
+# Set when the boot filesystem is not in fstab: BOOTFS_DEV is the
+# ESP found by root_esp, mounted by device; BOOTFS_TEMP says this run
+# mounted it and unmounts it on exit.
+BOOTFS_DEV=
+BOOTFS_TEMP=no
+ESP_DEV=
+[ -n "$BOOTFS" ] || ESP_DEV=$(root_esp)
+
 # Hash the CURRENT /boot/loader.efi now, before installworld replaces
 # it: it is the only reliable reference to recognize the previous
 # loader on the EFI partition(s).  A file merely named
@@ -309,6 +351,18 @@ OLDLOADER_SHA=
 
 bootfs_mounted() {
 	[ -n "$BOOTFS" ] && mount | grep -q " on $BOOTFS "
+}
+
+# Mount the boot filesystem: through fstab, or by device when it was
+# found by root_esp
+bootfs_mount() {
+	if [ -n "$BOOTFS_DEV" ]; then
+		mkdir -p "$BOOTFS" \
+		    && mount -t msdosfs "/dev/$BOOTFS_DEV" "$BOOTFS" \
+		    && BOOTFS_TEMP=yes
+	else
+		mount "$BOOTFS"
+	fi
 }
 
 # Verify that $1 -- the file we are about to overwrite -- really is the
@@ -350,7 +404,7 @@ ensure_bootfs() {
 	say "the on-disk modules still match the running kernel)"
 	kldload -n msdosfs || die "cannot load msdosfs.ko"
 	say "Mounting $BOOTFS"
-	run mount "$BOOTFS"
+	run bootfs_mount
 }
 
 # Post-installkernel variant: never kldload (on-disk modules no longer
@@ -361,7 +415,7 @@ check_bootfs() {
 	[ -n "$BOOTFS" ] || return 1
 	bootfs_mounted && return 0
 	say "$BOOTFS was unmounted: trying to remount (without kldload)"
-	mount "$BOOTFS" 2>/dev/null && return 0
+	bootfs_mount 2>/dev/null && return 0
 	echo "WARNING: $BOOTFS is no longer mounted and cannot be remounted" >&2
 	echo "         (new kernel's msdosfs.ko cannot be loaded now)." >&2
 	echo "         Copy /boot/loader.efi to the EFI partition manually" >&2
@@ -554,7 +608,13 @@ if [ -n "${__MAKE_CONF:-}" ]; then
 else
 	echo "make.conf      : /etc/make.conf (default, if present)"
 fi
-echo "Boot partition : ${BOOTFS:-NONE DETECTED}"
+if [ -n "$BOOTFS" ]; then
+	echo "Boot partition : $BOOTFS"
+elif [ -n "$ESP_DEV" ]; then
+	echo "Boot partition : none in /etc/fstab; ESP on the root disk: $ESP_DEV"
+else
+	echo "Boot partition : NONE DETECTED"
+fi
 echo
 echo "Read $SRCDIR/UPDATING for special instructions before proceeding."
 
@@ -679,6 +739,16 @@ if [ "$BUILD_ONLY" = yes ]; then
 	ask "Proceed with the build?" || exit 0
 else
 	ask "Proceed with the upgrade?" || exit 0
+
+	if [ -z "$BOOTFS" ] && [ -n "$ESP_DEV" ]; then
+		echo "No /boot/efi in /etc/fstab, but $ESP_DEV on the root disk" >&2
+		echo "is an EFI system partition: without it the new loader" >&2
+		echo "does not reach the ESP." >&2
+		if ask "Mount /dev/$ESP_DEV on /boot/efi for this run?"; then
+			BOOTFS=/boot/efi
+			BOOTFS_DEV=$ESP_DEV
+		fi
+	fi
 
 	# Mount the boot FAT now, while the running kernel still has its
 	# modules.
