@@ -100,6 +100,13 @@
 # through the environment.  A -N run must be given the same ones as
 # the build it resumes: installworld and delete-old read them too.
 #
+# A build records what it was made from beside the object tree
+# (<OBJTOP>.upgrade-src-stamp): the src commit, a hash of its local
+# changes and untracked files, the src.conf and make.conf in effect
+# with their hashes, and KERNCONF.  A -N run stops if any of them
+# differs now, or if that build did not finish.  A build without a
+# stamp is checked only on the commit its kernel names, then asked.
+#
 # Exit status: 0 done, 1 a step failed, 2 usage error.  Progress and
 # warnings go to stderr, the run's facts and results to stdout.  With
 # -r, tmux does not pass the run's status back: it is in the log on
@@ -572,11 +579,91 @@ if ! in_multiplexer; then
 	ask "Continue anyway?" || exit 0
 fi
 
+OBJTOP=$(make -V OBJTOP) || die "cannot ask make for OBJTOP"
+# beside the object tree, not in it: no clean step reaches it there
+STAMP=$OBJTOP.upgrade-src-stamp
+
+srcgit() { git -c safe.directory="$SRCDIR" -C "$SRCDIR" "$@"; }
+
+# What an install from /usr/obj depends on besides /usr/obj itself,
+# one "key value" line each.  installworld, delete-old and etcupdate
+# read the tree's Makefiles, obsolete-file lists and /etc, so the
+# tree must be the one built -- local changes and untracked files (a
+# kernel config) included -- read with the same src.conf, make.conf
+# and KERNCONF.
+src_state() {
+	local _f _v
+	if command -v git >/dev/null 2>&1 \
+	   && srcgit rev-parse --git-dir >/dev/null 2>&1; then
+		echo "commit $(srcgit rev-parse HEAD)"
+		echo "changes $({ srcgit diff --binary HEAD
+		                  srcgit ls-files -o --exclude-standard \
+		                  | while read -r _f; do
+		                        echo "$_f $(sha256 -q "$SRCDIR/$_f")"
+		                    done; } | sha256 -q)"
+	else
+		echo "commit none (not a git checkout)"
+	fi
+	for _v in SRCCONF __MAKE_CONF; do
+		_f=$(make -V "$_v")
+		if [ -f "$_f" ]; then
+			echo "$_v $_f $(sha256 -q "$_f")"
+		else
+			echo "$_v $_f absent"
+		fi
+	done
+	echo "KERNCONF $(make -V KERNCONF)"
+}
+
+# state is "building" from the start of a build, "complete" at its end
+write_stamp() {
+	{ echo "state $1"; src_state; } > "$STAMP.new" \
+	    || die "cannot write $STAMP.new"
+	mv -f "$STAMP.new" "$STAMP" || die "cannot write $STAMP"
+}
+
+# -N: the tree and configuration must be those the build was made
+# from.  A build without a stamp (made by hand, or by an older copy
+# of this script) is checked on the commit its kernel names, which
+# cannot see local changes nor -s/-m: a warning and a question.
+check_build_source() {
+	local _tmp _built _head
+	if [ -f "$STAMP" ]; then
+		say "Checking $SRCDIR and the configuration against $STAMP"
+		[ "$(sed -n 1p "$STAMP")" = "state complete" ] \
+		    || die "the last build did not finish ($STAMP)"
+		_tmp=$(mktemp -d) || die "mktemp failed"
+		sed 1d "$STAMP" > "$_tmp/build"
+		src_state > "$_tmp/now"
+		if ! diff -u -L build -L now "$_tmp/build" "$_tmp/now" >&2; then
+			rm -rf "$_tmp"
+			die "$SRCDIR or the configuration changed since the build" \
+			    "(lines above); rebuild, or restore them as built"
+		fi
+		rm -rf "$_tmp"
+		say "Source tree and configuration match the build"
+		return 0
+	fi
+	echo "WARNING: no $STAMP: the build was not made by this script," >&2
+	echo "         so local changes and -s/-m cannot be checked." >&2
+	_built=$(sed -n '/VERSTR/s/.*-\([0-9a-f]\{12\}\)[-:].*/\1/p' \
+	         "$OBJTOP/sys/$_kconf/vers.c" 2>/dev/null)
+	_head=$(srcgit rev-parse --short=12 HEAD 2>/dev/null)
+	if [ -z "$_built" ] || [ -z "$_head" ]; then
+		echo "         Nor can the commit: none recorded or none here." >&2
+	elif [ "$_built" = "$_head" ]; then
+		say "The kernel was built from $_built, the commit $SRCDIR is at"
+	else
+		echo "WARNING: the kernel was built from $_built, but" >&2
+		echo "         $SRCDIR is at $_head." >&2
+	fi
+	ask "Install from this build anyway?" || exit 0
+}
+
 # An install-only run checks the build it installs from before any
 # question: a missing /usr/obj (NFS not mounted, other -s/-m than the
 # build used) fails here, not after a boot environment was made.
 if [ "$SKIP_BUILD" = yes ]; then
-	OBJTOP=$(make -V OBJTOP) || die "cannot ask make for OBJTOP"
 	[ -d "$OBJTOP" ] || die "no build at $OBJTOP (is /usr/obj mounted?)"
 	_kconf=$(make -V KERNCONF)
 	_kconf=${_kconf%% *}
@@ -584,6 +671,7 @@ if [ "$SKIP_BUILD" = yes ]; then
 	[ -f "$OBJTOP/sys/$_kconf/kernel" ] \
 	    || die "no $_kconf kernel built under $OBJTOP/sys" \
 	           "(KERNCONF differs from the build's?)"
+	check_build_source
 	say "Installing from $OBJTOP (kernel $_kconf)"
 fi
 
@@ -601,6 +689,8 @@ fi
 # --------------------------------------------------------------------- build
 
 if [ "$SKIP_BUILD" = no ]; then
+	run mkdir -p "$(dirname "$OBJTOP")"
+	write_stamp building
 	log "buildworld (-j$NJOBS)"
 	say "Building the userland -- this is the long part (hours)"
 	run make "-j$NJOBS" buildworld
@@ -611,6 +701,8 @@ if [ "$SKIP_BUILD" = no ]; then
 	    "${__MAKE_CONF:-/etc/make.conf}, if set)"
 	run make "-j$NJOBS" buildkernel
 	say "buildkernel finished at $(date '+%H:%M:%S')"
+	write_stamp complete
+	say "Build recorded in $STAMP"
 else
 	log "Skipping buildworld/buildkernel (-N): reusing existing /usr/obj"
 fi
