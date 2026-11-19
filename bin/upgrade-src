@@ -22,7 +22,12 @@
 #   │               │  (-N skips both and reuses /usr/obj)
 #   └───────┬───────┘
 #           ▼
-#   ┌───────────────┐  [ask] create a ZFS boot environment first;
+#   ┌───────────────┐  on a ZFS root with boot environments: one
+#   │   boot env.   │  of the day as a rollback point, before any
+#   │     [ask]     │  install question
+#   └───────┬───────┘
+#           ▼
+#   ┌───────────────┐
 #   │ installkernel │  re-secure the boot FAT mount, then
 #   │     [ask]     │  make installkernel (old → /boot/kernel.old)
 #   └───────┬───────┘
@@ -836,22 +841,26 @@ fi
 KERNEL_INSTALLED=no
 WORLD_INSTALLED=no
 
+# The rollback point is offered before the install questions: it must
+# hold the system as no install step has touched it yet.
+if command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
+	log "Boot environment"
+	_be="$(uname -r)-pre-upgrade-$(date +%Y%m%d)"
+	if bectl list -H 2>/dev/null \
+	   | awk -v b="$_be" '$1 == b { found=1 } END { exit !found }'
+	then
+		say "Boot environment '$_be' already exists -- keeping it"
+	else
+		say "A ZFS boot environment snapshots the current system"
+		say "as a rollback point (loader/firmware on the FAT"
+		say "partition excluded)"
+		ask "Create boot environment '$_be' first?" \
+		    && run bectl create "$_be"
+	fi
+fi
+
 log "Kernel installation"
 if ask "Install the new kernel?"; then
-	if command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
-		_be="$(uname -r)-pre-upgrade-$(date +%Y%m%d)"
-		if bectl list -H 2>/dev/null \
-		   | awk -v b="$_be" '$1 == b { found=1 } END { exit !found }'
-		then
-			say "Boot environment '$_be' already exists -- keeping it"
-		else
-			say "A ZFS boot environment snapshots the current system"
-			say "as a rollback point (loader/firmware on the FAT"
-			say "partition excluded)"
-			ask "Create boot environment '$_be' first?" \
-			    && run bectl create "$_be"
-		fi
-	fi
 	say "Last check of the boot partition BEFORE replacing the kernel:"
 	say "after installkernel the new msdosfs.ko may not load anymore"
 	ensure_bootfs
