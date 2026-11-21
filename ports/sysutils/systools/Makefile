@@ -1,5 +1,5 @@
 PORTNAME=	systools
-DISTVERSION=	g20261018
+DISTVERSION=	g20261121
 CATEGORIES=	sysutils
 
 MAINTAINER=	sdalu@sdalu.com
@@ -14,7 +14,7 @@ USE_GITHUB=	yes
 GH_ACCOUNT=	sdalu
 # systools has no releases: the port is a snapshot of one commit of main,
 # DISTVERSION its date.
-GH_TAGNAME=	638edae
+GH_TAGNAME=	66b969b
 
 NO_ARCH=	yes
 NO_BUILD=	yes
