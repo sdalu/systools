@@ -216,6 +216,35 @@ does; screen and tmux keep none.
 Without
 .Xr term-title 1 ,
 or without a terminal, the title is left alone.
+.Pp
+Before it starts anything,
+.Nm
+undoes the environment of a Ruby bundle, which a parent run under
+.Ql bundle exec ,
+a tmux server it started for one, hands down to everything started
+from it, and which would have Claude Code's MCP servers written in Ruby
+load that project's bundle, and rewrite its lock file.
+Each variable Bundler saved as
+.Ev BUNDLER_ORIG_ Ns Ar X
+gets its value back, or is unset when it had none; of
+.Ev BUNDLE_GEMFILE ,
+.Ev BUNDLE_LOCKFILE ,
+.Ev BUNDLE_BIN_PATH ,
+.Ev BUNDLER_VERSION
+and
+.Ev BUNDLER_SETUP ,
+those no saved value restored are dropped; and
+.Ev RUBYOPT
+loses any
+.Fl r
+word ending in
+.Pa bundler/setup ,
+keeping the rest.
+A line on standard error names the variables changed; without a
+bundle, nothing is changed or said.
+Bundler's other settings, such as
+.Ev BUNDLE_JOBS ,
+are left as they are.
 .Sh OPTIONS
 .Bl -tag -width Ds
 .It Fl b

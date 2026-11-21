@@ -45,6 +45,12 @@
 # term-title(1) when there is one, is the session's name until Claude
 # Code sets its own, and is put back as it was when claude exits.
 #
+# A Ruby bundle's environment, handed down by a parent run under `bundle
+# exec`, is undone before anything starts, so that claude's MCP servers
+# do not load that project's bundle: what Bundler saved as BUNDLER_ORIG_*
+# is restored, what it sets otherwise dropped, and its -r...bundler/setup
+# taken out of RUBYOPT; a line on stderr says so.
+#
 # Exit status: claude's; 1 on a failure; 2 on a usage error; 3 when the
 # session is already running; 4 when the name is not exact -- found only
 # within one or more names, or the one found not confirmed.
@@ -659,6 +665,62 @@ tmux_start() {
     exec tmux new-session -A "$@"
 }
 
+# unbundle — undo a Ruby bundle's environment, which a parent run under
+# `bundle exec` -- a tmux server it started, say -- hands down, and which
+# would reach claude's MCP servers and have them load that project's
+# bundle.  Each variable Bundler saved as BUNDLER_ORIG_X gets its value
+# back, or is unset when it had none; what a bundle sets and no saved
+# value restored is dropped, and RUBYOPT loses its -r...bundler/setup,
+# keeping the rest.  One line on stderr names what changed; without a
+# bundle, nothing does.
+unbundle() {
+    local name value changed=
+    # Names only, of letters, digits and _: a value is never evaluated.
+    for name in $(env |
+        sed -n 's/^BUNDLER_ORIG_\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+        eval "value=\${BUNDLER_ORIG_$name-}"
+        if [ "$value" = BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL ]
+        then
+            unset "$name"
+        else
+            eval "export $name=\"\$value\""
+        fi
+        unset "BUNDLER_ORIG_$name"
+        changed="$changed $name"
+    done
+    for name in BUNDLE_GEMFILE BUNDLE_LOCKFILE BUNDLE_BIN_PATH \
+        BUNDLER_VERSION BUNDLER_SETUP; do
+        case " $changed " in
+        *" $name "*) continue ;;
+        esac
+        eval "[ -n \"\${$name+set}\" ]" || continue
+        unset "$name"
+        changed="$changed $name"
+    done
+    if [ -n "${RUBYOPT-}" ]; then
+        value=$(printf '%s\n' "$RUBYOPT" | awk '{
+            for (i = 1; i <= NF; i++)
+                if ($i !~ /^-r.*bundler\/setup$/)
+                    o = o (o == "" ? "" : " ") $i
+            print o
+        }')
+        if [ "$value" != "$RUBYOPT" ]; then
+            if [ -n "$value" ]; then
+                RUBYOPT=$value
+            else
+                unset RUBYOPT
+            fi
+            case " $changed " in
+            *" RUBYOPT "*) ;;
+            *) changed="$changed RUBYOPT" ;;
+            esac
+        fi
+    fi
+    [ -z "$changed" ] ||
+        printf '%s: a Ruby bundle'\''s environment undone:%s\n' \
+            "${0##*/}" "$changed" >&2
+}
+
 # quote ARG — ARG single-quoted for a shell.
 quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
@@ -733,6 +795,8 @@ trap 'rm -rf -- "$tmp"
     [ -z "$held" ] || rm -rf -- "$held"' EXIT
 trap 'exit 1' HUP INT TERM
 
+# Before anything is started: claude, or a tmux server given this PATH.
+unbundle
 read_table
 
 if [ "$mode" = list ]; then

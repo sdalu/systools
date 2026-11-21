@@ -1,7 +1,8 @@
 #!/bin/sh
 # claude: logs the directory it runs in, $CLAUDE_CODE_TMPDIR, then each
 # argument on a line of its own, to $CLAUDE_LOG; runs $CLAUDE_SLEEP
-# seconds, if set, and exits with $CLAUDE_EXIT.
+# seconds, if set, and exits with $CLAUDE_EXIT.  With $CLAUDE_ENV_LOG set,
+# it also writes its whole environment there.
 {
     printf 'cwd %s\n' "$(pwd -P)"
     printf 'tmpdir %s\n' "${CLAUDE_CODE_TMPDIR-}"
@@ -9,5 +10,6 @@
         printf 'arg %s\n' "$arg"
     done
 } >> "${CLAUDE_LOG:-/dev/null}"
+[ -z "${CLAUDE_ENV_LOG-}" ] || env > "$CLAUDE_ENV_LOG"
 [ -z "${CLAUDE_SLEEP-}" ] || sleep "$CLAUDE_SLEEP"
 exit "${CLAUDE_EXIT:-0}"

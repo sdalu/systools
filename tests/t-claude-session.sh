@@ -127,6 +127,66 @@ check_not_in "$(cat "$TERM_TITLE_LOG")" "[-r]" \
 cs -n Alpha
 check_eq "$(cat "$TERM_TITLE_LOG")" "" "title: -n leaves it alone"
 
+# A bundle's environment, as `bundle exec` leaves it: each variable it
+# changed saved as BUNDLER_ORIG_*, the absolute setup in RUBYOPT, and one
+# variable (BUNDLER_VERSION) with no saved value.
+envlog=$root/claude.env
+export CLAUDE_ENV_LOG="$envlog"
+nil=BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL
+plain_path=$PATH
+export BUNDLER_ORIG_PATH="$PATH" PATH="$root/bundle/bin:$PATH" \
+    BUNDLER_ORIG_GEM_HOME="$root/gems" GEM_HOME="$root/bundle/gems" \
+    BUNDLER_ORIG_BUNDLE_GEMFILE=$nil BUNDLE_GEMFILE="$root/proj/Gemfile" \
+    BUNDLER_ORIG_BUNDLE_LOCKFILE=$nil \
+    BUNDLE_LOCKFILE="$root/proj/Gemfile.lock" \
+    BUNDLER_ORIG_RUBYOPT=$nil \
+    RUBYOPT="-r/usr/local/lib/ruby/gems/3.4/gems/bundler-4.0.21/lib/bundler/setup" \
+    BUNDLER_VERSION=4.0.21 BUNDLE_JOBS=4
+cs Alpha
+PATH=$plain_path
+unset BUNDLER_ORIG_PATH BUNDLER_ORIG_GEM_HOME GEM_HOME \
+    BUNDLER_ORIG_BUNDLE_GEMFILE BUNDLE_GEMFILE BUNDLER_ORIG_BUNDLE_LOCKFILE \
+    BUNDLE_LOCKFILE BUNDLER_ORIG_RUBYOPT RUBYOPT BUNDLER_VERSION BUNDLE_JOBS
+check_rc 0 "a bundle's environment: claude runs"
+check_eq "$(sed -n 's/^PATH=//p' "$envlog")" "$plain_path" \
+    "a bundle's environment: PATH as it was before the bundle"
+check_eq "$(sed -n 's/^GEM_HOME=//p' "$envlog")" "$root/gems" \
+    "a bundle's environment: GEM_HOME as it was before the bundle"
+check_not_in "$(cat "$envlog")" "BUNDLE_GEMFILE=" \
+    "a bundle's environment: BUNDLE_GEMFILE, unset before, unset again"
+check_not_in "$(cat "$envlog")" "BUNDLE_LOCKFILE=" \
+    "a bundle's environment: BUNDLE_LOCKFILE unset again"
+check_not_in "$(cat "$envlog")" "RUBYOPT=" \
+    "a bundle's environment: RUBYOPT unset again"
+check_not_in "$(cat "$envlog")" "BUNDLER_ORIG_" \
+    "a bundle's environment: the saved values gone"
+check_not_in "$(cat "$envlog")" "BUNDLER_VERSION=" \
+    "a bundle's environment: a variable it sets, not saved, dropped"
+check_in "$(cat "$envlog")" "BUNDLE_JOBS=4" \
+    "a bundle's environment: the user's own Bundler setting kept"
+check_in "$err" "claude-session: a Ruby bundle's environment undone:" \
+    "a bundle's environment: said so, on stderr"
+check_in "$err" "PATH" "a bundle's environment: the line names PATH"
+check_in "$err" "BUNDLER_VERSION" \
+    "a bundle's environment: the line names what was dropped"
+
+export RUBYOPT="-W0 -r/opt/gems/bundler-4/lib/bundler/setup -rfoo" \
+    BUNDLE_GEMFILE="$root/proj/Gemfile"
+cs Alpha
+unset RUBYOPT BUNDLE_GEMFILE
+check_eq "$(sed -n 's/^RUBYOPT=//p' "$envlog")" "-W0 -rfoo" \
+    "no saved values: RUBYOPT keeps all but the bundle's setup"
+check_not_in "$(cat "$envlog")" "BUNDLE_GEMFILE=" \
+    "no saved values: BUNDLE_GEMFILE dropped"
+
+export RUBYOPT="-W0"
+cs Alpha
+unset RUBYOPT
+check_eq "$(sed -n 's/^RUBYOPT=//p' "$envlog")" "-W0" \
+    "no bundle: RUBYOPT untouched"
+check_not_in "$err" "bundle" "no bundle: nothing said"
+unset CLAUDE_ENV_LOG
+
 cs Beta
 check_rc 0 "no conversation: exit 0"
 check_eq "$(args | sed -n '1,3p')" "-n
@@ -586,6 +646,14 @@ check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/beta" \
 check_eq "$(args | sed -n '1,2p')" "-n
 Beta" "-t: claude runs inside, as the session"
 gone Beta "-t: the run inside held the lock, and released it"
+
+plain_path=$PATH
+export BUNDLER_ORIG_PATH="$PATH" PATH="$root/bundle/bin:$PATH"
+tx -t Beta
+PATH=$plain_path
+unset BUNDLER_ORIG_PATH
+check_in "$(cat "$TMUX_LOG")" "[-e] [PATH=$plain_path]" \
+    "-t, a bundle's environment: tmux given the PATH before the bundle"
 
 printf 'Beta\n' > "$TMUX_SESSIONS"
 tx -t Beta

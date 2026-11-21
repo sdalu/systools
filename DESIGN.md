@@ -512,3 +512,25 @@ runs; it writes to `/dev/tty` only, so that a redirected output never
 receives the sequences, and fails quietly without one. Only xterm's kind
 keeps a stack of titles to restore from; under tmux nothing is restored,
 and the pane closes with the session anyway.
+
+A tmux server started from inside `bundle exec` hands that project's
+bundle -- `BUNDLE_GEMFILE`, `BUNDLE_LOCKFILE`, a `RUBYOPT` loading
+`bundler/setup`, its `PATH` and `GEM_*` -- to every session it opens,
+and Claude Code passes it on to its MCP servers: one written in Ruby
+then loaded the wrong bundle and rewrote that project's lock file. So
+`claude-session` undoes it before starting anything, claude or a tmux
+server given its `PATH`, and the run inside tmux undoes it again, for a
+server whose own environment is the polluted one. Refusing to start was
+the alternative, and the sharper signal, but a polluted server would then
+block every session in it until restarted. Bundler saves each variable
+it changes as `BUNDLER_ORIG_X`, `BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL`
+for one that was unset, so restoring from every saved value found undoes
+exactly what it did, whatever it saves in a later version; the five
+variables a running bundle sets are dropped only when no saved value
+restored them, and the rest of `BUNDLE_*` is the user's own
+configuration, left alone. `RUBYOPT` loses only the `-r` word ending in
+`bundler/setup`, absolute as Bundler writes it. This is one layer of
+three: the rake task that started the server now detaches from the bundle
+itself, and the MCP entries started through Bundler are meant to name
+their own lock file. A `claude` started without this tool is covered
+only by those two.
