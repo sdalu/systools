@@ -281,6 +281,12 @@ its
 says which sessions are running, and its
 .Pa projects/
 holds the conversations of each directory.
+.It Ev CLAUDE_CODE_TMPDIR
+Passed on to Claude Code, which keeps its temporary files under it, in
+.Pa claude-UID ;
+without it,
+.Pa ~/tmp .
+It is made, private (0700), when it is not there.
 .It Ev CLAUDE_SESSION_ROOTS
 The directories, separated by
 .Ql \&: ,

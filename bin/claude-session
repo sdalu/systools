@@ -39,6 +39,10 @@
 # attaches to it when it exists, and otherwise starts the session here,
 # outside tmux.  Arguments after the name go to claude.
 #
+# claude runs with $CLAUDE_CODE_TMPDIR, ~/tmp unless it is set, under
+# which Claude Code keeps its temporary files, in claude-UID; made
+# private (0700) when it is not there.
+#
 # Exit status: claude's; 1 on a failure; 2 on a usage error; 3 when the
 # session is already running; 4 when the name is not exact -- found only
 # within one or more names, or the one found not confirmed.
@@ -53,6 +57,9 @@ config_given=${CLAUDE_CONFIG_DIR:+1}
 : "${CLAUDE_CONFIG_DIR:=$HOME/.claude}"
 : "${CLAUDE_SESSIONS:=${XDG_CONFIG_HOME:-$HOME/.config}/claude-sessions}"
 : "${CLAUDE_SESSION_ROOTS:=$HOME/Repos}"
+# Claude Code wants it private, and puts its claude-UID under it.
+: "${CLAUDE_CODE_TMPDIR:=$HOME/tmp}"
+export CLAUDE_CODE_TMPDIR
 
 usage() {
     printf 'usage: %s [-bnTt] [-f table] [name][:local] [claude-arg...]\n' \
@@ -619,6 +626,7 @@ tmux_start() {
         -e "PATH=$PATH" \
         -e "CLAUDE_SESSIONS=$table_path" \
         -e "CLAUDE_SESSION_ROOTS=$CLAUDE_SESSION_ROOTS" \
+        -e "CLAUDE_CODE_TMPDIR=$CLAUDE_CODE_TMPDIR" \
         -- sh -c '"$@"; s=$?
             if [ "$s" -ne 0 ]; then
                 printf "\n[exit %s] Enter closes this pane. " "$s"
@@ -797,7 +805,8 @@ else
 fi
 
 if [ "$mode" = print ]; then
-    printf 'cd %s && claude' "$(quote "$real")"
+    printf 'cd %s && CLAUDE_CODE_TMPDIR=%s claude' "$(quote "$real")" \
+        "$(quote "$CLAUDE_CODE_TMPDIR")"
     for arg; do
         printf ' %s' "$(quote "$arg")"
     done
@@ -805,6 +814,12 @@ if [ "$mode" = print ]; then
     exit 0
 fi
 
+# Only the directory itself is made private: its parents are the user's.
+if [ ! -d "$CLAUDE_CODE_TMPDIR" ]; then
+    { mkdir -p -- "${CLAUDE_CODE_TMPDIR%/*}" &&
+        mkdir -m 700 -- "$CLAUDE_CODE_TMPDIR"; } ||
+        err "cannot make $CLAUDE_CODE_TMPDIR"
+fi
 claim "$session" "$real"
 cd -- "$real" || exit 1
 # claude is waited for, not exec'd, so the session's lock lasts as long as

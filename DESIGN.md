@@ -486,3 +486,16 @@ gone back to, and one that is not starts in the terminal at hand, so
 that going back to a session never makes a tmux session it was not
 meant to have. The registry is still read, for sessions
 started with plain `claude`.
+
+Claude Code keeps its temporary files -- tool output, scratch files,
+the sockets sessions message each other by -- under
+`$CLAUDE_CODE_TMPDIR`, else `/tmp`. Where `/tmp` is a small tmpfs, a
+gigabyte here, a few sessions fill it, and every program on the host
+that writes there fails with them. So `claude-session` points it at
+`~/tmp`, on the disk, unless the caller has set it -- Claude Code
+keeps its own `claude-UID` directory there -- and makes it private
+when it has to make it, since Claude Code refuses a sockets directory
+that others can write to. Setting it in the shell's profile instead
+would also reach a `claude` started by hand, but would depend on which
+shell, and which profile, started the session; set here, it holds for
+every session the tool starts, whatever started the tool.

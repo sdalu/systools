@@ -1,9 +1,10 @@
 #!/bin/sh
-# claude: logs the directory it runs in, then each argument on a line of
-# its own, to $CLAUDE_LOG; runs $CLAUDE_SLEEP seconds, if set, and exits
-# with $CLAUDE_EXIT.
+# claude: logs the directory it runs in, $CLAUDE_CODE_TMPDIR, then each
+# argument on a line of its own, to $CLAUDE_LOG; runs $CLAUDE_SLEEP
+# seconds, if set, and exits with $CLAUDE_EXIT.
 {
     printf 'cwd %s\n' "$(pwd -P)"
+    printf 'tmpdir %s\n' "${CLAUDE_CODE_TMPDIR-}"
     for arg; do
         printf 'arg %s\n' "$arg"
     done

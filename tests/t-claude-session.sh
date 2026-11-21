@@ -15,6 +15,7 @@
 root=$(cd -- "$tmp" && pwd -P)
 export XDG_RUNTIME_DIR="$root/run" \
     CLAUDE_SESSION_ROOTS="$root/repos1:~/repos2"
+unset CLAUDE_CODE_TMPDIR
 export HOME="$root/home" CLAUDE_CONFIG_DIR="$root/claude" \
     CLAUDE_SESSIONS="$root/sessions" CLAUDE_LOG="$root/claude.log"
 mkdir -p "$HOME/alpha/src" "$HOME/beta" "$HOME/beta/inner" "$root/elsewhere" \
@@ -93,6 +94,18 @@ check_in "$prompt" "Never edit files in their directories: send the owning sessi
     "the prompt: keep out of them, and how to reach their owners"
 check_not_in "$prompt" "Coordinate with" "the main session: not told to coordinate"
 check_not_in "$prompt" "under the control of" "the main session: under no one's control"
+check_eq "$(sed -n 's/^tmpdir //p' "$CLAUDE_LOG")" "$HOME/tmp" \
+    "CLAUDE_CODE_TMPDIR unset: claude gets ~/tmp"
+check_eq "$(find "$HOME/tmp" -prune -type d -perm 700)" "$HOME/tmp" \
+    "CLAUDE_CODE_TMPDIR unset: ~/tmp made, private"
+
+export CLAUDE_CODE_TMPDIR="$root/elsewhere/cct"
+cs Alpha
+unset CLAUDE_CODE_TMPDIR
+check_eq "$(sed -n 's/^tmpdir //p' "$CLAUDE_LOG")" "$root/elsewhere/cct" \
+    "CLAUDE_CODE_TMPDIR set: claude gets the caller's"
+check_eq "$(find "$root/elsewhere/cct" -prune -type d -perm 700)" "$root/elsewhere/cct" \
+    "CLAUDE_CODE_TMPDIR set, not there: made, private"
 
 cs Beta
 check_rc 0 "no conversation: exit 0"
@@ -197,7 +210,7 @@ cd "$top" || exit 1
 printf 'Beta ~/alpha\n' > "$root/--"
 cd "$root" || exit 1
 cs -n -bf -- Beta < /dev/null
-check_in "$out" "cd '$HOME/alpha' && claude '-n' 'Beta'" \
+check_in "$out" "cd '$HOME/alpha' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '-n' 'Beta'" \
     "-bf --: a table named --, not the end of the options"
 cd "$top" || exit 1
 cs -s Beta
@@ -253,7 +266,7 @@ check_eq "$(cat "$CLAUDE_LOG")" "" "a missing directory: no claude"
 
 cs -n Alpha
 check_rc 0 "-n: exit 0"
-check_in "$out" "cd '$HOME/alpha' && claude '--resume' 'a-new' '-n' 'Alpha'" \
+check_in "$out" "cd '$HOME/alpha' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '--resume' 'a-new' '-n' 'Alpha'" \
     "-n: prints the command"
 check_eq "$(cat "$CLAUDE_LOG")" "" "-n: claude not run"
 
@@ -345,11 +358,11 @@ printf 'Claude session: Docs\n' > "$root/docs/CLAUDE.md"
 printf 'Claude session: MonoSub\n' > "$root/mono/sub/CLAUDE.md"
 cd "$root/docs/x" || exit 1
 cs -n -f "$root/none"
-check_in "$out" "cd '$root/docs' && claude '-n' 'Docs'" \
+check_in "$out" "cd '$root/docs' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '-n' 'Docs'" \
     "CLAUDE.md naming a session outside git: that directory's session"
 cd "$root/mono/sub/x" || exit 1
 cs -n -f "$root/none"
-check_in "$out" "cd '$root/mono/sub' && claude '-n' 'MonoSub'" \
+check_in "$out" "cd '$root/mono/sub' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '-n' 'MonoSub'" \
     "CLAUDE.md inside a repository: nearer than the repository"
 cd "$top" || exit 1
 
@@ -446,7 +459,7 @@ mkdir -p "$root/repos1/thermidor-planner/.git" "$root/repos1/named" \
 printf 'Claude session: Foo\n' > "$root/repos1/named/CLAUDE.md"
 cs -n ThermidorPlanner
 check_rc 0 "a name under a root, never run: exit 0"
-check_in "$out" "cd '$root/repos1/thermidor-planner' && claude '-n' 'ThermidorPlanner'" \
+check_in "$out" "cd '$root/repos1/thermidor-planner' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '-n' 'ThermidorPlanner'" \
     "a name under a root: its directory"
 cs -n Foo
 check_in "$out" "cd '$root/repos1/named'" \
@@ -542,6 +555,8 @@ check_in "$(cat "$TMUX_LOG")" "[-s] [Beta] [-c] [$HOME/beta]" \
     "-t: named after the session, in its directory"
 check_in "$(cat "$TMUX_LOG")" "[-e] [CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR]" \
     "-t: CLAUDE_CONFIG_DIR, set by the caller, passed"
+check_in "$(cat "$TMUX_LOG")" "[-e] [CLAUDE_CODE_TMPDIR=$HOME/tmp]" \
+    "-t: CLAUDE_CODE_TMPDIR passed, ~/tmp when unset"
 check_in "$(cat "$TMUX_LOG")" "[-e] [XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR]" \
     "-t: XDG_RUNTIME_DIR, where the locks are, passed"
 check_in "$(cat "$TMUX_LOG")" "[-e] [CLAUDE_SESSIONS=$CLAUDE_SESSIONS] [-e] [CLAUDE_SESSION_ROOTS=$CLAUDE_SESSION_ROOTS]" \
