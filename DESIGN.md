@@ -499,3 +499,16 @@ that others can write to. Setting it in the shell's profile instead
 would also reach a `claude` started by hand, but would depend on which
 shell, and which profile, started the session; set here, it holds for
 every session the tool starts, whatever started the tool.
+
+The terminal's title is set to the session's name before claude starts
+and put back when it exits. Claude Code titles the terminal itself, with
+the name given by `-n` behind a mark of its state, and has no setting
+for a prefix, so the name at start only covers the moment before it
+does; putting the old title back is what Claude Code leaves undone, the
+terminal keeping its last title after the session ends. `term-title`
+does the work, called by name, not by its path beside this script, so
+that the suite can stand in for it and a copy installed without it still
+runs; it writes to `/dev/tty` only, so that a redirected output never
+receives the sequences, and fails quietly without one. Only xterm's kind
+keeps a stack of titles to restore from; under tmux nothing is restored,
+and the pane closes with the session anyway.

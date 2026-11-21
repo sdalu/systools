@@ -107,6 +107,26 @@ check_eq "$(sed -n 's/^tmpdir //p' "$CLAUDE_LOG")" "$root/elsewhere/cct" \
 check_eq "$(find "$root/elsewhere/cct" -prune -type d -perm 700)" "$root/elsewhere/cct" \
     "CLAUDE_CODE_TMPDIR set, not there: made, private"
 
+export TERM_TITLE_LOG="$root/term-title.log"
+: > "$TERM_TITLE_LOG"
+cs Alpha
+check_eq "$(cat "$TERM_TITLE_LOG")" "term-title [-q] [-o] [/dev/tty] [-s]
+term-title [-q] [-o] [/dev/tty] [--] [Alpha]
+term-title [-q] [-o] [/dev/tty] [-r]" \
+    "title: saved, the session's name, restored, all to the terminal"
+: > "$TERM_TITLE_LOG"
+export TERM_TITLE_EXIT=1
+cs Alpha
+unset TERM_TITLE_EXIT
+check_rc 0 "title, no terminal to title: claude runs all the same"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/alpha" \
+    "title, no terminal to title: claude ran"
+check_not_in "$(cat "$TERM_TITLE_LOG")" "[-r]" \
+    "title, not saved: nothing restored"
+: > "$TERM_TITLE_LOG"
+cs -n Alpha
+check_eq "$(cat "$TERM_TITLE_LOG")" "" "title: -n leaves it alone"
+
 cs Beta
 check_rc 0 "no conversation: exit 0"
 check_eq "$(args | sed -n '1,3p')" "-n

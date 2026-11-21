@@ -202,6 +202,20 @@ there is no
 the session being that of the current directory, and every argument is
 .Ic claude Ns 's,
 a prompt included.
+.Pp
+When
+.Xr term-title 1
+is on the
+.Ev PATH ,
+the terminal's title is the session's name until Claude Code sets its
+own, the same name behind a mark of its state, and the title before is
+put back once
+.Ic claude
+exits, on a terminal that keeps a stack of titles, as xterm's kind
+does; screen and tmux keep none.
+Without
+.Xr term-title 1 ,
+or without a terminal, the title is left alone.
 .Sh OPTIONS
 .Bl -tag -width Ds
 .It Fl b
@@ -376,6 +390,7 @@ $ cd ~/Repos/systools/bin && claude-session -- --model opus "fix the tests"
 .Ed
 .Sh SEE ALSO
 .Xr claude 1 ,
+.Xr term-title 1 ,
 .Xr tmux 1
 .Sh CAVEATS
 Under

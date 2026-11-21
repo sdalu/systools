@@ -41,7 +41,9 @@
 #
 # claude runs with $CLAUDE_CODE_TMPDIR, ~/tmp unless it is set, under
 # which Claude Code keeps its temporary files, in claude-UID; made
-# private (0700) when it is not there.
+# private (0700) when it is not there.  The terminal's title, by
+# term-title(1) when there is one, is the session's name until Claude
+# Code sets its own, and is put back as it was when claude exits.
 #
 # Exit status: claude's; 1 on a failure; 2 on a usage error; 3 when the
 # session is already running; 4 when the name is not exact -- found only
@@ -826,6 +828,15 @@ cd -- "$real" || exit 1
 # it does.  It handles the terminal's signals itself; this script only
 # outlives it to let the lock go.
 trap : HUP INT TERM
+# The title is a convenience: without term-title, or without a terminal
+# (-o /dev/tty, so that it never reaches a redirected output), it is left
+# alone.  Only xterm's kind keeps a stack to restore it from.
+titled=
+if command -v term-title > /dev/null 2>&1; then
+    term-title -q -o /dev/tty -s 2> /dev/null && titled=1
+    term-title -q -o /dev/tty -- "$session" 2> /dev/null || true
+fi
 rc=0
 claude "$@" || rc=$?
+[ -z "$titled" ] || term-title -q -o /dev/tty -r 2> /dev/null || true
 exit "$rc"

@@ -1,0 +1,11 @@
+#!/bin/sh
+# term-title: logs each call to $TERM_TITLE_LOG, a line "term-title [arg]
+# [arg]...", and exits with $TERM_TITLE_EXIT.
+{
+    printf 'term-title'
+    for arg; do
+        printf ' [%s]' "$arg"
+    done
+    printf '\n'
+} >> "${TERM_TITLE_LOG:-/dev/null}"
+exit "${TERM_TITLE_EXIT:-0}"
