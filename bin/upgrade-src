@@ -64,8 +64,10 @@
 #
 # ("old loader" is /boot/loader.efi as hashed at script start, i.e.
 # before installworld replaces it.)  If no loader file exists at all,
-# offers to create EFI/BOOT/boot<arch>.efi.  Other efi/fat partitions
-# found by scanning gpart are then offered one by one:
+# offers to create EFI/BOOT/boot<arch>.efi.  Only when this wrote a
+# loader on the primary partition are the other efi/fat partitions,
+# found by scanning gpart, offered one by one (a primary left as it
+# was, up to date or declined, has nothing new to spread):
 #
 #   other efi/fat partitions (gpart scan, primary excluded)
 #   │
@@ -469,7 +471,9 @@ dev_is_mounted() {
 	return 1
 }
 
-# Copy the freshly installed /boot/loader.efi into an EFI tree ($1 = mountpoint)
+# Copy the freshly installed /boot/loader.efi into an EFI tree ($1 = mountpoint);
+# LOADER_WRITTEN=yes once a loader file there is replaced or created
+LOADER_WRITTEN=no
 update_loader() {
 	local _mp="$1" _done=no _newsha _f
 	say "Looking for EFI loaders to update under $_mp/EFI"
@@ -498,12 +502,14 @@ update_loader() {
 		run mv "$_f" "$_f.old"
 		run mv "$_f.new" "$_f"
 		_done=yes
+		LOADER_WRITTEN=yes
 	done
 	if [ "$_done" = no ]; then
 		echo "WARNING: no EFI loader found under $_mp/EFI" >&2
 		if [ -n "$BOOTEFI" ] && ask "Create $_mp/EFI/BOOT/$BOOTEFI?"; then
 			run mkdir -p "$_mp/EFI/BOOT"
 			run cp /boot/loader.efi "$_mp/EFI/BOOT/$BOOTEFI"
+			LOADER_WRITTEN=yes
 		fi
 	fi
 }
@@ -913,8 +919,16 @@ if [ "$WORLD_INSTALLED" = yes ] && [ -n "$BOOTFS" ]; then
 	say "The new /boot/loader.efi must reach the boot partition or the"
 	say "system will boot the new kernel with the old loader"
 	if ask "Copy new /boot/loader.efi to $BOOTFS?" && check_bootfs; then
+		LOADER_WRITTEN=no
 		update_loader "$BOOTFS"
-		handle_other_boot_parts
+		# a primary left as it was (identical, or not ours and
+		# declined) has no new loader to spread to the others
+		if [ "$LOADER_WRITTEN" = yes ]; then
+			handle_other_boot_parts
+		else
+			say "No loader written to $BOOTFS:" \
+			    "other boot partitions left alone"
+		fi
 	else
 		say "EFI loader update skipped"
 	fi
