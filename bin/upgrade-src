@@ -72,9 +72,11 @@
 # partitions, found by scanning gpart, are then offered one by one;
 # when no loader was written on the primary (up to date, or not ours
 # and declined), only those that still need it are: a previous
-# FreeBSD loader, an empty loader file, or -- on a replica, carrying
-# the primary's volume label as each disk of a mirrored root may --
-# any loader differing from the new one (see holds_stale_loader):
+# FreeBSD loader, any other one carrying FreeBSD's loader banner (an
+# older release, or another FreeBSD install: each offer is asked), an
+# empty loader file, or -- on a replica, carrying the primary's
+# volume label as each disk of a mirrored root may -- any loader
+# differing from the new one (see holds_stale_loader):
 #
 #   other efi/fat partitions (gpart scan, primary excluded)
 #   │
@@ -573,10 +575,20 @@ bootfs_mount() {
 	fi
 }
 
+# Version banner of a FreeBSD EFI loader ("FreeBSD/amd64 EFI loader,
+# Revision 3.0") or of the older boot1 block, printed when $1 carries
+# one, nothing otherwise.  The banner, not the bare word FreeBSD: a
+# GRUB with its BSD module names FreeBSD too.
+loader_banner() {
+	local _re='FreeBSD/[a-z0-9]+ EFI loader, Revision [0-9.]+'
+	grep -aoE "$_re|FreeBSD EFI boot block" "$1" 2>/dev/null | head -n 1
+}
+
 # Verify that $1 -- the file we are about to overwrite -- really is the
 # previous FreeBSD loader, by comparing its sha256 against the hash
 # taken at startup.  On mismatch, inspect it and let the user decide.
 verify_old_loader() {
+	local _banner
 	if [ -n "$OLDLOADER_SHA" ] \
 	   && [ "$(sha256 -q "$1")" = "$OLDLOADER_SHA" ]; then
 		say "$1 matches the previous /boot/loader.efi"
@@ -596,9 +608,10 @@ verify_old_loader() {
 		     "replaced (-E): $1 cannot be checked against it:" >&2
 	fi
 	ls -l "$1"
-	if grep -aq FreeBSD "$1"; then
-		echo "         (content does look like a FreeBSD EFI loader," >&2
-		echo "          possibly from an older release or another copy)" >&2
+	_banner=$(loader_banner "$1")
+	if [ -n "$_banner" ]; then
+		echo "         (a FreeBSD loader: \"$_banner\"; the new one is" >&2
+		echo "          \"$(loader_banner /boot/loader.efi)\")" >&2
 	else
 		echo "         (content does NOT look like a FreeBSD loader --" >&2
 		echo "          possibly another OS or a firmware component!)" >&2
@@ -762,12 +775,15 @@ fat_label() { fstyp -l "/dev/$1" 2>/dev/null | awk '{ print $2 }'; }
 # - a loader file there is empty (a copy that ran out of space);
 # - it carries the primary's volume label ($2), so is a replica of it
 #   (a mirrored root keeps one per disk), and lacks a loader file the
-#   primary has, or holds one differing from the new loader.
-# A partition with another label and an unknown loader may belong to
-# another OS: left alone.  One that cannot be mounted to look counts
-# as stale: the user then decides.  Each reason is said.
+#   primary has, or holds one differing from the new loader;
+# - a loader there carries FreeBSD's loader banner (loader_banner):
+#   an older release, or the loader of another FreeBSD install, which
+#   the user may decline.
+# A partition with another label and a loader without the banner may
+# belong to another OS: left alone.  One that cannot be mounted to
+# look counts as stale: the user then decides.  Each reason is said.
 holds_stale_loader() {
-	local _tmp _f _sha _newsha _known _rc=1 _replica=no
+	local _tmp _f _sha _newsha _known _banner _rc=1 _replica=no
 	[ -n "$2" ] && [ "$(fat_label "$1")" = "$2" ] && _replica=yes
 	_newsha=$(sha256 -q /boot/loader.efi)
 	_known=$OLDLOADER_SHA
@@ -801,10 +817,15 @@ holds_stale_loader() {
 				echo "  $1: ${_f#"$_tmp"/} is a previous" \
 				     "FreeBSD loader" >&2
 				_rc=0 ;;
-			*)	if [ "$_replica" = yes ]; then
+			*)	_banner=$(loader_banner "$_f")
+				if [ "$_replica" = yes ]; then
 					echo "  $1 (replica of the primary):" \
 					     "${_f#"$_tmp"/} differs from" \
 					     "the new loader" >&2
+					_rc=0
+				elif [ -n "$_banner" ]; then
+					echo "  $1: ${_f#"$_tmp"/} is another" \
+					     "FreeBSD loader (\"$_banner\")" >&2
 					_rc=0
 				fi ;;
 			esac
