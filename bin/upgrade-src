@@ -100,9 +100,9 @@
 #   -B name  build, then into a clone of the running boot environment:
 #   │        installkernel, etcupdate -p, installworld, etcupdate -B,
 #   │        delete-old (DESTDIR); its loader beside the default ones
-#   │        as EFI/freebsd/loader-name.efi; bectl activate -t name;
-#   │        -F: an inactive firmware entry for that loader with
-#   │        rootdev=zfs:pool/ROOT/name:, as BootNext
+#   │        as EFI/freebsd/loader-name.efi; bectl activate -t name,
+#   │        or with -F instead: an inactive firmware entry for that
+#   │        loader with rootdev=zfs:pool/ROOT/name:, as BootNext
 #   ▼
 #   reboot ──── fails, or any later boot ──▶ the previous boot env.
 #   │
@@ -1572,8 +1572,10 @@ if [ -n "$BE_NAME" ]; then
 	fi
 	be_exists "$BE_NAME" && die "boot environment $BE_NAME exists already"
 	# rc.d/zfsbe then makes a boot that reaches rc permanent: only an
-	# earlier failure (loader, kernel, panic) would still fall back
-	if checkyesno_rc zfs_bootonce_activate; then
+	# earlier failure (loader, kernel, panic) would still fall back.
+	# -F boots through BootNext, without bectl's one-time setting
+	# (unless BootNext fails: warned about then).
+	if [ "$FIRMWARE" = no ] && checkyesno_rc zfs_bootonce_activate; then
 		echo "WARNING: zfs_bootonce_activate is YES in rc.conf: the" >&2
 		echo "         first boot of $BE_NAME that reaches rc makes it" >&2
 		echo "         the default; a reset no longer falls back then." >&2
@@ -1872,9 +1874,9 @@ fi
 # world, both at once (a new major included: the old kernel never runs
 # the new world); the running system and the default loaders are left
 # alone.  Its own loader goes beside them on the boot partition.  The
-# next boot only goes to it (bectl activate -t), through that loader
-# with -F (BootNext); every later boot comes back to the running one,
-# until -K makes it the default.
+# next boot only goes to it: bectl activate -t, or with -F a BootNext
+# entry for that loader naming it; every later boot comes back to the
+# running one, until -K makes it the default.
 if [ -n "$BE_NAME" ]; then
 	log "Installation into the new boot environment $BE_NAME (-B)"
 	ask "Create boot environment $BE_NAME and install into it?" || exit 0
@@ -1943,7 +1945,19 @@ if [ -n "$BE_NAME" ]; then
 	run bectl umount "$BE_NAME"
 	rmdir "$BEMNT"
 	BEMNT=
-	run bectl activate -t "$BE_NAME"
+	# BootNext is one-time already, and the entry's rootdev names the
+	# boot environment.  bectl's one-time setting on top would outlive
+	# that boot: a loader given a rootdev never reads it, so it would
+	# send the next boot, a reset after a failure included, to
+	# $BE_NAME again.
+	if [ "$_fw" = no ]; then
+		run bectl activate -t "$BE_NAME"
+		if [ "$FIRMWARE" = yes ] && checkyesno_rc zfs_bootonce_activate
+		then
+			echo "WARNING: zfs_bootonce_activate is YES: a boot of" \
+			     "$BE_NAME that reaches rc makes it the default" >&2
+		fi
+	fi
 	BE_MADE=no
 
 	log "Done"
