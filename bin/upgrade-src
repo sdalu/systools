@@ -889,6 +889,25 @@ update_loader() {
 		_done=yes
 		LOADER_WRITTEN=yes
 	done
+	# A secondary boot partition gets the default loader files the
+	# primary has and it lacks: holds_stale_loader flags a replica for
+	# that, and the loop above only rewrites files already there.
+	# Written beside first, as above; nothing existing is replaced.
+	if [ -n "$BOOTFS" ] && [ "$_mp" != "$BOOTFS" ]; then
+		for _f in ${BOOTEFI:+"EFI/BOOT/$BOOTEFI"} "EFI/freebsd/loader.efi"
+		do
+			[ -f "$BOOTFS/$_f" ] && [ ! -e "$_mp/$_f" ] || continue
+			say "Creating $_mp/$_f, which $BOOTFS has"
+			run mkdir -p "$(dirname "$_mp/$_f")"
+			if ! cp /boot/loader.efi "$_mp/$_f.new"; then
+				rm -f "$_mp/$_f.new"
+				die "cannot write $_mp/$_f.new (space on $_mp?)"
+			fi
+			run mv "$_mp/$_f.new" "$_mp/$_f"
+			_done=yes
+			LOADER_WRITTEN=yes
+		done
+	fi
 	# the file -e names is one the firmware is said to boot: a
 	# partition lacking it is not passed over in silence
 	if [ -n "$OPT_LOADER" ] && [ -e "$_mp/$OPT_LOADER" ] \
