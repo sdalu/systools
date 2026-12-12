@@ -101,7 +101,8 @@
 #   │        installkernel, etcupdate -p, installworld, etcupdate -B,
 #   │        delete-old (DESTDIR); its loader beside the default ones
 #   │        as EFI/freebsd/loader-name.efi; bectl activate -t name;
-#   │        -F: an inactive firmware entry for that loader, BootNext
+#   │        -F: an inactive firmware entry for that loader with
+#   │        rootdev=zfs:pool/ROOT/name:, as BootNext
 #   ▼
 #   reboot ──── fails, or any later boot ──▶ the previous boot env.
 #   │
@@ -111,9 +112,10 @@
 #            one-time loader file removed
 #
 # efibootmgr runs only with -F: writing EFI variables has bricked some
-# firmwares.  Without it, the one-time loader is still there for the
-# firmware's boot menu, and the default loader boots the new boot
-# environment once.
+# firmwares.  Without it, the default loader boots the new boot
+# environment once; its own loader file can be picked from the
+# firmware's menu for that boot, but a file picked there gets no
+# rootdev: after a fallback it boots the default boot environment.
 #
 # Run inside screen/tmux: buildworld takes hours on small machines.
 # Run as root; started by another user, it restarts itself through
@@ -141,9 +143,9 @@
 #              run with -B)
 #   -B name    install into a new boot environment (auto: release-date),
 #              booted once; a reset falls back.  Its loader goes to
-#              EFI/freebsd/loader-name.efi, for the firmware boot menu
-#   -F         with -B: a firmware entry for that loader, as BootNext
-#              (efibootmgr, used only with -F); with -K: remove it
+#              EFI/freebsd/loader-name.efi (boots name only that once)
+#   -F         with -B: a firmware entry booting name with that loader,
+#              as BootNext (efibootmgr only with -F); with -K: remove it
 #   -K name    from inside a -B boot environment: make it the default,
 #              its loader the default one, drop the one-time loader
 #   -s file    build and install with this src.conf (SRCCONF)
@@ -1213,9 +1215,25 @@ fw_entries() {
 	        n = $1; sub(/^[+]?Boot/, "", n); sub(/[*]$/, "", n); print n }'
 }
 
+# The loader's name for boot environment $1 (zfs:pool/ROOT/name:), a
+# sibling of the running one's dataset; false off a ZFS root
+be_rootdev() {
+	local _src
+	_src=$(mount -p | awk '$2 == "/" { print $1; exit }')
+	case "$_src" in
+	*/*/*) ;;
+	*) return 1 ;;
+	esac
+	case "$_src" in /dev/*) return 1 ;; esac
+	echo "zfs:${_src%/*}/$1:"
+}
+
 # An entry for loader $2 (a path on the mounted boot partition) named
 # after boot environment $1, as the next boot only; FW_NUM is its
-# bootnum, set once made.  efibootmgr makes
+# bootnum, set once made.  It carries rootdev=$3: loader.efi takes a
+# rootdev from its load options before the one-time setting and the
+# pool's default, so the entry boots $1 whenever it is picked, not
+# only while the one-time setting lasts.  efibootmgr makes
 # it inactive and puts it first in BootOrder: the order is put back,
 # for a firmware that would ignore the flag and boot it every time.
 fw_bootnext() {
@@ -1228,7 +1246,8 @@ fw_bootnext() {
 	_order=$(efibootmgr 2>/dev/null \
 	         | sed -n 's/^BootOrder *: *//p' | tr -d ' ')
 	say "Creating the firmware entry $_label (inactive)"
-	efibootmgr -c -l "$2" -L "$_label" >/dev/null || return 1
+	efibootmgr -c -l "$2" -L "$_label" -e "rootdev=$3" >/dev/null \
+	    || return 1
 	_num=$(fw_entries "$_label")
 	case "$_num" in
 	''|*[!0-9A-F]*)
@@ -1888,7 +1907,10 @@ if [ -n "$BE_NAME" ]; then
 	_fw=no
 	FW_NUM=
 	if [ "$FIRMWARE" = yes ] && [ -n "$_once" ]; then
-		if fw_bootnext "$BE_NAME" "$_once"; then
+		_rootdev=$(be_rootdev "$BE_NAME") \
+		    || die "-F: / is not on a ZFS dataset: no rootdev for" \
+		           "$BE_NAME"
+		if fw_bootnext "$BE_NAME" "$_once" "$_rootdev"; then
 			_fw=yes
 		elif [ -n "$FW_NUM" ]; then
 			echo "WARNING: Boot$FW_NUM was made but BootNext could not" \
@@ -1910,11 +1932,19 @@ if [ -n "$BE_NAME" ]; then
 	if [ "$_fw" = yes ]; then
 		echo "Next boot only: $BE_NAME, through its own loader" \
 		     "($(fw_label "$BE_NAME"), BootNext)."
+		echo "Picked from the firmware's boot menu, that entry boots" \
+		     "$BE_NAME again, after a fallback too."
 		_keep="$SELF -K $BE_NAME -F"
 	else
 		echo "Next boot only: $BE_NAME, through the default loader."
-		[ -n "$_once" ] && echo "Its own, ${_once#"$BOOTFS"/}, can be" \
-		    "picked from the firmware's boot menu."
+		# a file picked from the menu gets no load options: it boots
+		# what the one-time setting, or else the pool's default, names
+		[ -n "$_once" ] && cat <<-EOF
+		Its own loader, ${_once#"$BOOTFS"/}, can be picked from the
+		firmware's boot menu for that boot.  After a fallback it boots
+		the default boot environment: run bectl activate -t $BE_NAME
+		again to retry $BE_NAME.
+		EOF
 		_keep="$SELF -K $BE_NAME"
 	fi
 	_drop="bectl destroy $BE_NAME${_once:+; rm $_once}"
