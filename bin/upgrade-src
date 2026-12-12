@@ -107,7 +107,7 @@
 #   reboot ──── fails, or any later boot ──▶ the previous boot env.
 #   │
 #   ▼  booted into name, found good
-#   -K name  bectl activate name; its loader made the default one
+#   -K       bectl activate name; its loader made the default one
 #            (checks as above); -F: the firmware entry removed; the
 #            one-time loader file removed
 #
@@ -124,7 +124,7 @@
 # usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-p] [-R | -M]
 #                       [-B name|auto [-F]] [-s src.conf] [-m make.conf]
 #                       [-e loader] [-l logfile] [-d] [-r [user@]host]
-#        upgrade-src.sh -K name [-F] [-e loader] [-l logfile] [-d]
+#        upgrade-src.sh -K [-F] [-e loader] [-l logfile] [-d]
 #                       [-r [user@]host]
 #   -j njobs   parallel make jobs (default: hw.ncpu)
 #   -b         build only: buildworld + buildkernel, then stop;
@@ -146,7 +146,7 @@
 #              EFI/freebsd/loader-name.efi (boots name only that once)
 #   -F         with -B: a firmware entry booting name with that loader,
 #              as BootNext (efibootmgr only with -F); with -K: remove it
-#   -K name    from inside a -B boot environment: make it the default,
+#   -K         from inside a -B boot environment: make it the default,
 #              its loader the default one, drop the one-time loader
 #   -s file    build and install with this src.conf (SRCCONF)
 #   -m file    build and install with this make.conf; KERNCONF from it
@@ -162,7 +162,7 @@
 #   examples:
 #     upgrade-src.sh -p          pull the branch, build, install
 #     upgrade-src.sh -M          to the newest release, a new major too
-#     upgrade-src.sh -K NAME     from inside NAME, once it works: keep it
+#     upgrade-src.sh -K          in the new boot env., once good: keep it
 #     upgrade-src.sh -b -s /etc/src-pi.conf -m /etc/make-pi.conf
 #                                build only, for another configuration;
 #     upgrade-src.sh -N -s /etc/src-pi.conf -m /etc/make-pi.conf
@@ -277,6 +277,7 @@ DEBUG=no
 PULL=no
 SWITCH=
 BE_NAME=
+KEEP=no
 KEEP_BE=
 FIRMWARE=no
 ARGS="$*"
@@ -286,11 +287,11 @@ usage() { help >&2; exit 2; }
 # asked for: stdout and success; a wrong option goes through usage
 case "${1:-}" in --help|-h) help; exit 0 ;; esac
 
-while getopts B:bdEe:Fj:K:l:MNm:pRr:s:h opt; do
+while getopts B:bdEe:FKj:l:MNm:pRr:s:h opt; do
 	case "$opt" in
 	# an empty name would read as the option not given
 	B) BE_NAME=$OPTARG; [ -n "$BE_NAME" ] || usage ;;
-	K) KEEP_BE=$OPTARG; [ -n "$KEEP_BE" ] || usage ;;
+	K) KEEP=yes ;;
 	F) FIRMWARE=yes ;;
 	b) BUILD_ONLY=yes ;;
 	d) DEBUG=yes ;;
@@ -324,17 +325,14 @@ done
 # -B leaves the default loaders alone: -e belongs to the -K run
 [ -n "$BE_NAME" ] && [ -n "$OPT_LOADER" ] && usage
 # -K builds and installs nothing: an option of those would be ignored
-[ -n "$KEEP_BE" ] && { [ "$BUILD_ONLY" = yes ] || [ "$SKIP_BUILD" = yes ] \
+[ "$KEEP" = yes ] && { [ "$BUILD_ONLY" = yes ] || [ "$SKIP_BUILD" = yes ] \
     || [ "$PULL" = yes ] || [ -n "$SWITCH" ] || [ -n "$BE_NAME" ] \
     || [ -n "$OPT_SRCCONF" ] || [ -n "$OPT_MAKECONF" ] \
     || [ -n "$OPT_NJOBS" ]; } && usage
-[ "$FIRMWARE" = yes ] && [ -z "$BE_NAME" ] && [ -z "$KEEP_BE" ] && usage
-# boot environment names reach bectl, a FAT file name and a firmware
-# label (no space: efibootmgr's listing splits on it); auto is -B's
-for _n in "$BE_NAME" "$KEEP_BE"; do
-	case "$_n" in -*|*[!A-Za-z0-9._-]*) usage ;; esac
-done
-[ "$KEEP_BE" = auto ] && usage
+[ "$FIRMWARE" = yes ] && [ -z "$BE_NAME" ] && [ "$KEEP" = no ] && usage
+# -B's name reaches bectl, a FAT file name and a firmware label (no
+# space: efibootmgr's listing splits on it)
+case "$BE_NAME" in -*|*[!A-Za-z0-9._-]*) usage ;; esac
 # -e is a file below the boot partition: an absolute path or a ..
 # would write outside it, and a . or a trailing / names a directory
 case "$OPT_LOADER" in
@@ -447,7 +445,7 @@ if [ -n "$REMOTE" ]; then
 	[ "$PULL" = yes ] && _rcmd="$_rcmd -p"
 	[ -n "$SWITCH" ] && _rcmd="$_rcmd -$SWITCH"
 	[ -n "$BE_NAME" ] && _rcmd="$_rcmd -B $BE_NAME"
-	[ -n "$KEEP_BE" ] && _rcmd="$_rcmd -K $KEEP_BE"
+	[ "$KEEP" = yes ] && _rcmd="$_rcmd -K"
 	[ "$FIRMWARE" = yes ] && _rcmd="$_rcmd -F"
 	if [ "$RESUME_ETC" = yes ]; then
 		_rcmd="$_rcmd -E"
@@ -716,7 +714,7 @@ fi
 # running /boot/loader.efi is the new one: there is no reference, and
 # every loader found is shown and asked about.
 OLDLOADER_SHA=
-[ "$RESUME_ETC" = no ] && [ -z "$KEEP_BE" ] && [ -f /boot/loader.efi ] \
+[ "$RESUME_ETC" = no ] && [ "$KEEP" = no ] && [ -f /boot/loader.efi ] \
     && OLDLOADER_SHA=$(sha256 -q /boot/loader.efi)
 
 bootfs_mounted() {
@@ -1199,6 +1197,11 @@ be_exists() {
 }
 # The boot environment running now: N in bectl's Active column
 be_running() { bectl list -H 2>/dev/null | awk '$2 ~ /N/ { print $1; exit }'; }
+# True when $1 is the one booted on reboot: R in that column
+be_is_default() {
+	bectl list -H 2>/dev/null \
+	    | awk -v b="$1" '$1 == b && $2 ~ /R/ { f = 1 } END { exit !f }'
+}
 
 # -B auto: the release the tree builds and the day
 # (15.2-RELEASE-p1-20261212), from its newvers.sh
@@ -1275,20 +1278,24 @@ fw_bootnext() {
 
 # ------------------------------------------------------------- keep (-K)
 
-# -K: the boot environment a -B run made, booted and found good,
-# becomes the default, and its loader the boot partition's default
-# one, with the checks and questions of a normal run.  Only from
-# inside it: kept untried, a bad one would leave no fallback.
-if [ -n "$KEEP_BE" ]; then
-	log "Keeping boot environment $KEEP_BE (-K)"
+# -K: the running boot environment -- the one a -B run made, booted
+# and found good -- becomes the default, and its loader the boot
+# partition's default one, with the checks and questions of a normal
+# run.  It names none: kept from inside, it cannot be one untried,
+# which would leave no fallback.  Run again, it only redoes the loader
+# and the cleanup.
+if [ "$KEEP" = yes ]; then
 	be_usable || die "no ZFS boot environments here (bectl list fails)"
-	be_exists "$KEEP_BE" || die "no boot environment $KEEP_BE"
-	_cur=$(be_running)
-	[ "$_cur" = "$KEEP_BE" ] \
-	    || die "the running boot environment is ${_cur:-unknown}, not" \
-	           "$KEEP_BE: boot it first (bectl activate -t $KEEP_BE)"
-	ask "Make $KEEP_BE the default boot environment?" || exit 0
-	run bectl activate "$KEEP_BE"
+	KEEP_BE=$(be_running)
+	[ -n "$KEEP_BE" ] || die "cannot tell the running boot environment"
+	log "Keeping boot environment $KEEP_BE (-K)"
+	if be_is_default "$KEEP_BE"; then
+		say "$KEEP_BE is the default boot environment already"
+	else
+		ask "Make $KEEP_BE, the running boot environment, the default?" \
+		    || exit 0
+		run bectl activate "$KEEP_BE"
+	fi
 	offer_root_esp
 	_once=
 	if [ -n "$BOOTFS" ]; then
@@ -1312,7 +1319,7 @@ if [ -n "$KEEP_BE" ]; then
 		done
 	elif [ -n "$_once" ] && [ -f "$_once" ]; then
 		say "A firmware entry $(fw_label "$KEEP_BE") made by -B -F, if"
-		say "any, is left: -K $KEEP_BE -F removes it"
+		say "any, is left: -K -F removes it"
 	fi
 	if [ -n "$_once" ] && [ -f "$_once" ]; then
 		say "Removing $_once, the one-time loader"
@@ -1945,7 +1952,7 @@ if [ -n "$BE_NAME" ]; then
 		     "($(fw_label "$BE_NAME"), BootNext)."
 		echo "Picked from the firmware's boot menu, that entry boots" \
 		     "$BE_NAME again, after a fallback too."
-		_keep="$SELF -K $BE_NAME -F"
+		_keep="$SELF -K -F, from inside $BE_NAME"
 	else
 		echo "Next boot only: $BE_NAME, through the default loader."
 		# a file picked from the menu gets no load options: it boots
@@ -1956,7 +1963,7 @@ if [ -n "$BE_NAME" ]; then
 		the default boot environment: run bectl activate -t $BE_NAME
 		again to retry $BE_NAME.
 		EOF
-		_keep="$SELF -K $BE_NAME"
+		_keep="$SELF -K, from inside $BE_NAME"
 	fi
 	_drop="bectl destroy $BE_NAME${_once:+; rm $_once}"
 	[ -n "$FW_NUM" ] && _drop="$_drop; efibootmgr -B -b $FW_NUM"
