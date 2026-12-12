@@ -187,6 +187,35 @@ ask()  {	# ask "question" [default_no]
 # $1 as one single-quoted word for sh
 shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
+# The terminal's title names the run while it goes: the old title is
+# pushed on xterm's title stack (CSI 22 t) and popped back on exit
+# (CSI 23 t); a terminal without the stack ignores both.  Only on a
+# terminal: in a pipe or a file the sequences would be garbage, and
+# the system console and serial lines would print them.
+TITLE_SET=no
+title_push() {
+	[ -t 1 ] || return 0
+	case "${TERM:-dumb}" in dumb) return 0 ;; esac
+	case "$(tty 2>/dev/null)" in /dev/ttyv*|/dev/ttyu*) return 0 ;; esac
+	printf '\033[22;0t\033]0;%s\007' \
+	    "$(printf '%s' "$1" | tr -d '\000-\037\177')"
+	TITLE_SET=yes
+}
+title_pop() {
+	[ "$TITLE_SET" = yes ] || return 0
+	printf '\033[23;0t'
+	TITLE_SET=no
+}
+# ssh to the -r host under the run's title, restored when ssh returns
+remote_ssh() {
+	local _st
+	title_push "upgrade-src: $REMOTE"
+	ssh "$@"
+	_st=$?
+	title_pop
+	exit "$_st"
+}
+
 # -r: the work is done on the host, by a copy of this script run there
 # as root; this side only copies it, connects and re-attaches.  The
 # remote command is wrapped in sh -c because root's login shell may
@@ -203,7 +232,7 @@ if [ -n "$REMOTE" ]; then
 		echo "A session upgrade-src exists on $REMOTE (a run going," \
 		     "or one finished and waiting for Enter): re-attaching" \
 		     "(the options given now are ignored)" >&2
-		exec ssh -t "$_rhost" tmux attach-session -t upgrade-src ;;
+		remote_ssh -t "$_rhost" tmux attach-session -t upgrade-src ;;
 	255)	die "cannot ssh to $_rhost" ;;
 	esac
 	# only the options given: -j's default is the host's hw.ncpu
@@ -227,7 +256,7 @@ if [ -n "$REMOTE" ]; then
 	    || { echo 'ERROR: tmux is not installed on $REMOTE' >&2; exit 1; }; \
 	    mv -f $_rscript.new $_rscript \
 	    && exec tmux new-session -s upgrade-src $(shquote "$_rcmd")"
-	exec ssh -t "$_rhost" "sh -c $(shquote "$_remote")"
+	remote_ssh -t "$_rhost" "sh -c $(shquote "$_remote")"
 fi
 
 [ "$(id -u)" -eq 0 ] || die "must be run as root"
