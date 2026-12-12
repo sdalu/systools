@@ -1345,12 +1345,16 @@ if [ "$KEEP" = yes ]; then
 		run rm -f "$_once"
 	fi
 	log "Done"
+	# -K cannot know the build's -s/-m, which delete-old-libs must
+	# read too: the -B run printed the command with them
 	cat <<-EOF
 	$KEEP_BE is the default boot environment; the previous one
 	stays as a fallback (bectl list; bectl destroy it when done).
 	After things look good:
 	  cd $SRCDIR && make delete-old-libs
-	  (may require rebuilding/reinstalling old 3rd-party packages first)
+	  (with SRCCONF=/__MAKE_CONF= as the build used them, as the -B
+	   run printed it; may require rebuilding/reinstalling old
+	   3rd-party packages first)
 	EOF
 	exit 0
 fi
@@ -2006,6 +2010,8 @@ if [ -n "$BE_NAME" ]; then
 	  1. reboot, verify (uname -a; services)
 	  2. keep it:  $_keep
 	     drop it:  $_drop
+	  3. once kept and things look good, with this build's settings:
+	       cd $SRCDIR && ${MAKE_ENV}make delete-old-libs
 	EOF
 	exit 0
 fi
