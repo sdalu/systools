@@ -94,13 +94,36 @@
 # and u-boot-rpi* packages and the differences reported; they are
 # never copied (see firmware_report).
 #
+# With -B, nothing of the running system is replaced: the kernel and
+# world go into a new ZFS boot environment, booted once.
+#
+#   -B name  build, then into a clone of the running boot environment:
+#   │        installkernel, etcupdate -p, installworld, etcupdate -B,
+#   │        delete-old (DESTDIR); its loader beside the default ones
+#   │        as EFI/freebsd/loader-name.efi; bectl activate -t name;
+#   │        -F: an inactive firmware entry for that loader, BootNext
+#   ▼
+#   reboot ──── fails, or any later boot ──▶ the previous boot env.
+#   │
+#   ▼  booted into name, found good
+#   -K name  bectl activate name; its loader made the default one
+#            (checks as above); -F: the firmware entry removed; the
+#            one-time loader file removed
+#
+# efibootmgr runs only with -F: writing EFI variables has bricked some
+# firmwares.  Without it, the one-time loader is still there for the
+# firmware's boot menu, and the default loader boots the new boot
+# environment once.
+#
 # Run inside screen/tmux: buildworld takes hours on small machines.
 # Run as root; started by another user, it restarts itself through
 # su(1), which asks for root's password.
 #
 # usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-p] [-R | -M]
-#                       [-s src.conf] [-m make.conf] [-e loader]
-#                       [-l logfile] [-d] [-r [user@]host]
+#                       [-B name|auto [-F]] [-s src.conf] [-m make.conf]
+#                       [-e loader] [-l logfile] [-d] [-r [user@]host]
+#        upgrade-src.sh -K name [-F] [-e loader] [-l logfile] [-d]
+#                       [-r [user@]host]
 #   -j njobs   parallel make jobs (default: hw.ncpu)
 #   -b         build only: buildworld + buildkernel, then stop;
 #              nothing installed, boot partition untouched
@@ -114,11 +137,19 @@
 #              (14.2 -> 14.3), then pull as -p; refuses uncommitted
 #              changes and local commits.  Not with -N/-E
 #   -M         as -R, to the next major only (14.x -> 15.y), else as -R;
-#              install the kernel, reboot, then run -N for world
+#              install the kernel, reboot, then run -N for world (one
+#              run with -B)
+#   -B name    install into a new boot environment (auto: release-date),
+#              booted once; a reset falls back.  Its loader goes to
+#              EFI/freebsd/loader-name.efi, for the firmware boot menu
+#   -F         with -B: a firmware entry for that loader, as BootNext
+#              (efibootmgr, used only with -F); with -K: remove it
+#   -K name    from inside a -B boot environment: make it the default,
+#              its loader the default one, drop the one-time loader
 #   -s file    build and install with this src.conf (SRCCONF)
 #   -m file    build and install with this make.conf; KERNCONF from it
 #   -e loader  also update this EFI loader, relative to the boot
-#              partition (EFI/custom/loader.efi); not with -b
+#              partition (EFI/custom/loader.efi); not with -b, -B
 #   -l file    record the run here
 #              (default /var/log/upgrade-src/YYYYMMDD-HHMMSS.log)
 #   -d         trace every command (set -x)
@@ -232,6 +263,9 @@ REMOTE=
 DEBUG=no
 PULL=no
 SWITCH=
+BE_NAME=
+KEEP_BE=
+FIRMWARE=no
 ARGS="$*"
 
 help() { sed -n '/^# usage:/,/^#$/s/^# \{0,1\}//p' "$0"; }
@@ -239,8 +273,12 @@ usage() { help >&2; exit 2; }
 # asked for: stdout and success; a wrong option goes through usage
 case "${1:-}" in --help|-h) help; exit 0 ;; esac
 
-while getopts bdEe:j:l:MNm:pRr:s:h opt; do
+while getopts B:bdEe:Fj:K:l:MNm:pRr:s:h opt; do
 	case "$opt" in
+	# an empty name would read as the option not given
+	B) BE_NAME=$OPTARG; [ -n "$BE_NAME" ] || usage ;;
+	K) KEEP_BE=$OPTARG; [ -n "$KEEP_BE" ] || usage ;;
+	F) FIRMWARE=yes ;;
 	b) BUILD_ONLY=yes ;;
 	d) DEBUG=yes ;;
 	p) PULL=yes ;;
@@ -266,6 +304,24 @@ done
 [ "$BUILD_ONLY" = yes ] && [ -n "$OPT_LOADER" ] && usage
 # -N and -E install the tree as built: it must not move
 [ "$SKIP_BUILD" = yes ] && { [ "$PULL" = yes ] || [ -n "$SWITCH" ]; } && usage
+# -B installs, so not with -b; -E resumes an install into the running
+# system, which -B never touches
+[ -n "$BE_NAME" ] && { [ "$BUILD_ONLY" = yes ] || [ "$RESUME_ETC" = yes ]; } \
+    && usage
+# -B leaves the default loaders alone: -e belongs to the -K run
+[ -n "$BE_NAME" ] && [ -n "$OPT_LOADER" ] && usage
+# -K builds and installs nothing: an option of those would be ignored
+[ -n "$KEEP_BE" ] && { [ "$BUILD_ONLY" = yes ] || [ "$SKIP_BUILD" = yes ] \
+    || [ "$PULL" = yes ] || [ -n "$SWITCH" ] || [ -n "$BE_NAME" ] \
+    || [ -n "$OPT_SRCCONF" ] || [ -n "$OPT_MAKECONF" ] \
+    || [ -n "$OPT_NJOBS" ]; } && usage
+[ "$FIRMWARE" = yes ] && [ -z "$BE_NAME" ] && [ -z "$KEEP_BE" ] && usage
+# boot environment names reach bectl, a FAT file name and a firmware
+# label (no space: efibootmgr's listing splits on it); auto is -B's
+for _n in "$BE_NAME" "$KEEP_BE"; do
+	case "$_n" in -*|*[!A-Za-z0-9._-]*) usage ;; esac
+done
+[ "$KEEP_BE" = auto ] && usage
 # -e is a file below the boot partition: an absolute path or a ..
 # would write outside it, and a . or a trailing / names a directory
 case "$OPT_LOADER" in
@@ -276,7 +332,7 @@ case "$NJOBS" in
 esac
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
-log()  { echo >&2; echo "=== [$(date '+%H:%M:%S')] $*" >&2; }
+log()  { echo >&2; echo "=== [$(date '+%H:%M:%S')] $*" >&2; title_step "$*"; }
 say()  { echo "--> $*" >&2; }
 run()  {
 	echo ">>> [$(date '+%H:%M:%S')] $*" >&2
@@ -309,6 +365,15 @@ title_pop() {
 	[ "$TITLE_SET" = yes ] || return 0
 	printf '\033[23;0t'
 	TITLE_SET=no
+}
+# The step the run is at, in parentheses after the title the outer
+# copy set (UPGRADE_SRC_TITLE, exported only when it set one):
+# "upgrade-src: host (buildworld)".  A step's own parenthesis is
+# left out.  Not when stdout is captured or not a terminal.
+title_step() {
+	[ -n "${UPGRADE_SRC_TITLE:-}" ] && [ -t 1 ] || return 0
+	printf '\033]0;%s (%s)\007' "$UPGRADE_SRC_TITLE" \
+	    "$(printf '%s' "${1%% (*}" | tr -d '\000-\037\177')"
 }
 # ssh to the -r host under the run's title, restored when ssh returns
 remote_ssh() {
@@ -368,6 +433,9 @@ if [ -n "$REMOTE" ]; then
 	[ "$BUILD_ONLY" = yes ] && _rcmd="$_rcmd -b"
 	[ "$PULL" = yes ] && _rcmd="$_rcmd -p"
 	[ -n "$SWITCH" ] && _rcmd="$_rcmd -$SWITCH"
+	[ -n "$BE_NAME" ] && _rcmd="$_rcmd -B $BE_NAME"
+	[ -n "$KEEP_BE" ] && _rcmd="$_rcmd -K $KEEP_BE"
+	[ "$FIRMWARE" = yes ] && _rcmd="$_rcmd -F"
 	if [ "$RESUME_ETC" = yes ]; then
 		_rcmd="$_rcmd -E"
 	elif [ "$SKIP_BUILD" = yes ]; then
@@ -459,6 +527,12 @@ if [ -z "${UPGRADE_SRC_LOG:-}" ]; then
 	trap 'exit 143' TERM
 	cp "$0" "$_self" || die "cannot copy $0 to $_self"
 	title_push "upgrade-src: $(hostname -s)"
+	# the recorded copy adds its steps to it; title_pop restores the
+	# terminal's own when the run ends
+	if [ "$TITLE_SET" = yes ]; then
+		UPGRADE_SRC_TITLE="upgrade-src: $(hostname -s)"
+		export UPGRADE_SRC_TITLE
+	fi
 	echo "Recording this run in $UPGRADE_SRC_LOG" >&2
 	script -q -t 1 "$UPGRADE_SRC_LOG" /bin/sh "$_self" "$@"
 	_status=$?
@@ -479,6 +553,10 @@ echo "Log            : $UPGRADE_SRC_LOG"
 # partition remounted read-only for a dd clone
 TMPMNT=
 BOOTFS_RO=no
+# -B: BE_MADE=yes once the new boot environment exists, until it is
+# set for the next boot; BEMNT while it is mounted there
+BE_MADE=no
+BEMNT=
 
 # $? is taken first: the echo after it would reset it to 0
 on_exit() {
@@ -490,6 +568,14 @@ on_exit() {
 	if [ "$BOOTFS_RO" = yes ]; then
 		echo "--> Remounting $BOOTFS read-write" >&2
 		mount -u -o rw "$BOOTFS"
+	fi
+	if [ -n "$BEMNT" ]; then
+		echo "--> Unmounting boot environment $BE_NAME" >&2
+		bectl umount "$BE_NAME" && rmdir "$BEMNT"
+	fi
+	if [ "$BE_MADE" = yes ]; then
+		echo "--> Boot environment $BE_NAME is left as it is, never" \
+		     "booted: bectl destroy $BE_NAME before running again" >&2
 	fi
 	if [ "${BOOTFS_TEMP:-no}" = yes ] && bootfs_mounted; then
 		echo "--> Unmounting $BOOTFS, mounted for this run only" >&2
@@ -613,10 +699,11 @@ fi
 # it: it is the only reliable reference to recognize the previous
 # loader on the EFI partition(s).  A file merely named
 # bootaa64.efi/bootx64.efi could belong to another OS or firmware.
-# With -E, installworld has already replaced it: there is no
-# reference, and every loader found is shown and asked about.
+# With -E, installworld has already replaced it, and with -K the
+# running /boot/loader.efi is the new one: there is no reference, and
+# every loader found is shown and asked about.
 OLDLOADER_SHA=
-[ "$RESUME_ETC" = no ] && [ -f /boot/loader.efi ] \
+[ "$RESUME_ETC" = no ] && [ -z "$KEEP_BE" ] && [ -f /boot/loader.efi ] \
     && OLDLOADER_SHA=$(sha256 -q /boot/loader.efi)
 
 bootfs_mounted() {
@@ -664,8 +751,8 @@ verify_old_loader() {
 		echo "WARNING: $1 does NOT match the previous" \
 		     "/boot/loader.efi:" >&2
 	else
-		echo "WARNING: the previous /boot/loader.efi was already" \
-		     "replaced (-E): $1 cannot be checked against it:" >&2
+		echo "WARNING: no record of the previous /boot/loader.efi" \
+		     "(-E or -K): $1 cannot be checked against it:" >&2
 	fi
 	ls -l "$1"
 	_banner=$(loader_banner "$1")
@@ -1067,6 +1154,151 @@ $_rel"
 	echo "   onto $_mp is left to you, config.txt kept)"
 }
 
+# No boot filesystem in fstab, but one on the root disk: offered for
+# this run, as the new loader would not reach it otherwise
+offer_root_esp() {
+	[ -z "$BOOTFS" ] && [ -n "$ESP_DEV" ] || return 0
+	echo "No $ESP_MP in /etc/fstab, but $ESP_DEV on the root disk" >&2
+	echo "is a boot partition: without it the new loader does not" >&2
+	echo "reach it." >&2
+	if ask "Mount /dev/$ESP_DEV on $ESP_MP for this run?"; then
+		BOOTFS=$ESP_MP
+		BOOTFS_DEV=$ESP_DEV
+	fi
+}
+
+# ------------------------------------------------------ boot environments
+
+# True when rc.conf (defaults included) sets $1 to a yes of rc.subr's
+checkyesno_rc() {
+	case "$(sysrc -n "$1" 2>/dev/null)" in
+	[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]|[Oo][Nn]|1) return 0 ;;
+	esac
+	return 1
+}
+
+be_usable() {
+	command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1
+}
+be_exists() {
+	bectl list -H 2>/dev/null \
+	    | awk -v b="$1" '$1 == b { f = 1 } END { exit !f }'
+}
+# The boot environment running now: N in bectl's Active column
+be_running() { bectl list -H 2>/dev/null | awk '$2 ~ /N/ { print $1; exit }'; }
+
+# -B auto: the release the tree builds and the day
+# (15.2-RELEASE-p1-20261212), from its newvers.sh
+be_auto_name() {
+	local _nv=$SRCDIR/sys/conf/newvers.sh _r _b
+	_r=$(sed -n 's/^REVISION="\([^"]*\)".*/\1/p' "$_nv")
+	_b=$(sed -n 's/^BRANCH="\([^"]*\)".*/\1/p' "$_nv")
+	[ -n "$_r" ] && [ -n "$_b" ] || return 1
+	echo "$_r-$_b-$(date +%Y%m%d)"
+}
+
+# The new boot environment's own loader, beside the default one on
+# the boot partition, so the firmware's boot menu can pick it
+once_loader() { echo "EFI/freebsd/loader-$1.efi"; }
+
+# Firmware boot entries (-F).  efibootmgr is used only when -F asks
+# for it: writing EFI variables has bricked some firmwares.
+fw_label() { echo "FreeBSD-$1"; }
+
+# The bootnums of the entries labelled $1, one per line; -v lists the
+# entries outside BootOrder too, with the loader path after the label
+fw_entries() {
+	efibootmgr -v 2>/dev/null | awk -v l="$1" '
+	    $1 ~ /^[+]?Boot[0-9A-F][0-9A-F][0-9A-F][0-9A-F][*]?$/ && $2 == l {
+	        n = $1; sub(/^[+]?Boot/, "", n); sub(/[*]$/, "", n); print n }'
+}
+
+# An entry for loader $2 (a path on the mounted boot partition) named
+# after boot environment $1, as the next boot only; FW_NUM is its
+# bootnum, set once made.  efibootmgr makes
+# it inactive and puts it first in BootOrder: the order is put back,
+# for a firmware that would ignore the flag and boot it every time.
+fw_bootnext() {
+	local _label _order _num
+	_label=$(fw_label "$1")
+	if [ -n "$(fw_entries "$_label")" ]; then
+		echo "WARNING: a firmware entry $_label exists already" >&2
+		return 1
+	fi
+	_order=$(efibootmgr 2>/dev/null \
+	         | sed -n 's/^BootOrder *: *//p' | tr -d ' ')
+	say "Creating the firmware entry $_label (inactive)"
+	efibootmgr -c -l "$2" -L "$_label" >/dev/null || return 1
+	_num=$(fw_entries "$_label")
+	case "$_num" in
+	''|*[!0-9A-F]*)
+		echo "WARNING: cannot find the entry $_label just made" >&2
+		return 1 ;;
+	esac
+	if [ -n "$_order" ] && ! efibootmgr -o "$_order" >/dev/null; then
+		echo "WARNING: BootOrder could not be put back to $_order" >&2
+	fi
+	FW_NUM=$_num
+	efibootmgr -n -b "$_num" >/dev/null || return 1
+	say "Boot$_num ($_label) is the firmware's next boot (BootNext)"
+}
+
+# ------------------------------------------------------------- keep (-K)
+
+# -K: the boot environment a -B run made, booted and found good,
+# becomes the default, and its loader the boot partition's default
+# one, with the checks and questions of a normal run.  Only from
+# inside it: kept untried, a bad one would leave no fallback.
+if [ -n "$KEEP_BE" ]; then
+	log "Keeping boot environment $KEEP_BE (-K)"
+	be_usable || die "no ZFS boot environments here (bectl list fails)"
+	be_exists "$KEEP_BE" || die "no boot environment $KEEP_BE"
+	_cur=$(be_running)
+	[ "$_cur" = "$KEEP_BE" ] \
+	    || die "the running boot environment is ${_cur:-unknown}, not" \
+	           "$KEEP_BE: boot it first (bectl activate -t $KEEP_BE)"
+	ask "Make $KEEP_BE the default boot environment?" || exit 0
+	run bectl activate "$KEEP_BE"
+	offer_root_esp
+	_once=
+	if [ -n "$BOOTFS" ]; then
+		ensure_bootfs
+		_once=$BOOTFS/$(once_loader "$KEEP_BE")
+		if ask "Make $KEEP_BE's loader the default one on $BOOTFS?"
+		then
+			LOADER_WRITTEN=no
+			update_loader "$BOOTFS"
+			handle_other_boot_parts
+		else
+			say "Default loader left as it is"
+		fi
+	else
+		echo "WARNING: no boot partition: the loader is left as it is" >&2
+	fi
+	if [ "$FIRMWARE" = yes ]; then
+		for _n in $(fw_entries "$(fw_label "$KEEP_BE")"); do
+			say "Removing the firmware entry Boot$_n"
+			run efibootmgr -B -b "$_n"
+		done
+	elif [ -n "$_once" ] && [ -f "$_once" ]; then
+		say "A firmware entry $(fw_label "$KEEP_BE") made by -B -F, if"
+		say "any, is left: -K $KEEP_BE -F removes it"
+	fi
+	if [ -n "$_once" ] && [ -f "$_once" ]; then
+		say "Removing $_once, the one-time loader"
+		run rm -f "$_once"
+	fi
+	log "Done"
+	cat <<-EOF
+	$KEEP_BE is the default boot environment; the previous one
+	stays as a fallback (bectl list; bectl destroy it when done).
+	After things look good:
+	  cd $SRCDIR && make delete-old-libs
+	  (may require rebuilding/reinstalling old 3rd-party packages first)
+	EOF
+	exit 0
+fi
+
 # ----------------------------------------------------------------- preflight
 
 cd "$SRCDIR" || die "cannot cd $SRCDIR"
@@ -1238,10 +1470,17 @@ src_switch() {
 	if [ "$_major" -gt "$_runmaj" ]; then
 		echo "WARNING: releng/$_target is a new major release" \
 		     "($_runver -> $_target)." >&2
-		echo "         UPDATING: boot the new kernel before installing" >&2
-		echo "         world.  Answer yes to the kernel only, reboot," >&2
-		echo "         then run again with -N for world; afterwards" >&2
-		echo "         reinstall every package (pkg upgrade -f)." >&2
+		if [ -n "$BE_NAME" ]; then
+			echo "         -B installs kernel and world into the new" >&2
+			echo "         boot environment in one run." >&2
+		else
+			echo "         UPDATING: boot the new kernel before" >&2
+			echo "         installing world.  Answer yes to the kernel" >&2
+			echo "         only, reboot, then run again with -N for" >&2
+			echo "         world (or use -B)." >&2
+		fi
+		echo "         Afterwards reinstall every package" \
+		     "(pkg upgrade -f)." >&2
 		ask "Go on with releng/$_target?" || exit 0
 	fi
 	if [ "$_branch" = "releng/$_target" ]; then
@@ -1283,6 +1522,34 @@ if [ "$SKIP_BUILD" = no ]; then
 	src_sync
 fi
 
+# -B: settled before the build, on the tree as it will be built: a
+# name taken, or no boot environments, must not surface hours later
+if [ -n "$BE_NAME" ]; then
+	be_usable || die "-B: no ZFS boot environments here (bectl list fails)"
+	if [ "$BE_NAME" = auto ]; then
+		BE_NAME=$(be_auto_name) \
+		    || die "-B auto: no REVISION/BRANCH in $SRCDIR/sys/conf/newvers.sh"
+		case "$BE_NAME" in
+		*[!A-Za-z0-9._-]*) die "-B auto: unusable name $BE_NAME" ;;
+		esac
+	fi
+	be_exists "$BE_NAME" && die "boot environment $BE_NAME exists already"
+	# rc.d/zfsbe then makes a boot that reaches rc permanent: only an
+	# earlier failure (loader, kernel, panic) would still fall back
+	if checkyesno_rc zfs_bootonce_activate; then
+		echo "WARNING: zfs_bootonce_activate is YES in rc.conf: the" >&2
+		echo "         first boot of $BE_NAME that reaches rc makes it" >&2
+		echo "         the default; a reset no longer falls back then." >&2
+		ask "Go on anyway?" || exit 0
+	fi
+	if [ "$FIRMWARE" = yes ]; then
+		[ "$(sysctl -n machdep.bootmethod 2>/dev/null)" = UEFI ] \
+		    || die "-F: this system did not boot through UEFI"
+		command -v efibootmgr >/dev/null 2>&1 \
+		    || die "-F: efibootmgr is not installed"
+	fi
+fi
+
 log "Preflight"
 echo "Running system : $(uname -sr) ($(uname -m))"
 echo "Source tree    : $SRCDIR -- $(srcgit describe 2>/dev/null \
@@ -1298,6 +1565,10 @@ noyesno) echo "Mode           : install only (-N)" ;;
 noyesyes) echo "Mode           : resume after installworld (-E)" ;;
 *)	echo "Mode           : build and install" ;;
 esac
+if [ -n "$BE_NAME" ]; then
+	echo "Install into   : new boot environment $BE_NAME, booted once" \
+	     "(-B)$([ "$FIRMWARE" = yes ] && echo ", own loader as BootNext (-F)")"
+fi
 echo "Make jobs      : -j$NJOBS"
 # what make will read: -s/-m, or a value already in the environment
 if [ -n "${SRCCONF:-}" ]; then
@@ -1347,24 +1618,28 @@ fi
 # etcupdate leaves a conflict in its work area and still exits 0, and
 # then refuses every later update (-p and -B alike) until it is
 # resolved; status lists one per "  C file" line
-ETCDB=/var/db/etcupdate
-etc_conflicts() { etcupdate status 2>/dev/null | grep -q '^  C '; }
+# ETC_DEST is the root they work on: empty for the running system,
+# the new boot environment's mount point with -B.  etcupdate keeps its
+# work area under that root.
+ETC_DEST=
+etc_status() { etcupdate status ${ETC_DEST:+-D "$ETC_DEST"}; }
+etc_conflicts() { etc_status 2>/dev/null | grep -q '^  C '; }
 
 # Resolve what etcupdate left in conflict; false while some remains.
 # A conflict from etcupdate -p is resolved with resolve -p, against
 # the tree -p made: the plain resolve's "theirs" would be the files of
 # the last full update.  The tree written last tells which ran last.
 etc_resolve() {
-	local _p=
+	local _p='' _db="$ETC_DEST/var/db/etcupdate"
 	etc_conflicts || return 0
-	[ "$ETCDB/preworld" -nt "$ETCDB/current" ] && _p=-p
+	[ "$_db/preworld" -nt "$_db/current" ] && _p=-p
 	echo "etcupdate left files in conflict:" >&2
-	etcupdate status | grep '^  C ' >&2
-	say "Starting etcupdate resolve${_p:+ $_p}"
-	etcupdate resolve ${_p:+"$_p"}
+	etc_status | grep '^  C ' >&2
+	say "Starting etcupdate resolve${_p:+ $_p}${ETC_DEST:+ -D $ETC_DEST}"
+	etcupdate resolve ${_p:+"$_p"} ${ETC_DEST:+-D "$ETC_DEST"}
 	if etc_conflicts; then
 		echo "WARNING: conflicts remain (postponed):" >&2
-		etcupdate status | grep '^  C ' >&2
+		etc_status | grep '^  C ' >&2
 		return 1
 	fi
 	say "etcupdate conflicts resolved"
@@ -1498,18 +1773,12 @@ if [ "$BUILD_ONLY" = yes ]; then
 else
 	ask "Proceed with the upgrade?" || exit 0
 
-	if [ -z "$BOOTFS" ] && [ -n "$ESP_DEV" ]; then
-		echo "No $ESP_MP in /etc/fstab, but $ESP_DEV on the root disk" >&2
-		echo "is a boot partition: without it the new loader does not" >&2
-		echo "reach it." >&2
-		if ask "Mount /dev/$ESP_DEV on $ESP_MP for this run?"; then
-			BOOTFS=$ESP_MP
-			BOOTFS_DEV=$ESP_DEV
-		fi
-	fi
+	offer_root_esp
 
 	[ -z "$OPT_LOADER" ] || [ -n "$BOOTFS" ] \
 	    || die "-e $OPT_LOADER: no boot partition to update it on"
+	[ "$FIRMWARE" = no ] || [ -n "$BOOTFS" ] \
+	    || die "-F: no boot partition to put the new loader on"
 
 	# Mount the boot FAT now, while the running kernel still has its
 	# modules.  With -E the kernel is installed already: its modules
@@ -1557,6 +1826,106 @@ if [ "$BUILD_ONLY" = yes ]; then
 	log "Done (build only)"
 	echo "Install on each target, with $SRCDIR and /usr/obj mounted at"
 	echo "the same paths:  $_install"
+	exit 0
+fi
+
+# ------------------------------------------------- into a new boot environment
+
+# -B: a clone of the running boot environment receives the kernel and
+# world, both at once (a new major included: the old kernel never runs
+# the new world); the running system and the default loaders are left
+# alone.  Its own loader goes beside them on the boot partition.  The
+# next boot only goes to it (bectl activate -t), through that loader
+# with -F (BootNext); every later boot comes back to the running one,
+# until -K makes it the default.
+if [ -n "$BE_NAME" ]; then
+	log "Installation into the new boot environment $BE_NAME (-B)"
+	ask "Create boot environment $BE_NAME and install into it?" || exit 0
+	run bectl create "$BE_NAME"
+	BE_MADE=yes
+	_mnt=$(mktemp -d /var/tmp/upgrade-src.be.XXXXXX) || die "mktemp failed"
+	run bectl mount "$BE_NAME" "$_mnt"
+	BEMNT=$_mnt
+	ETC_DEST=$BEMNT
+
+	say "Installing the new kernel into $BE_NAME"
+	title_step "installkernel -> $BE_NAME"
+	run make installkernel DESTDIR="$BEMNT"
+	say "Pre-installworld pass in $BE_NAME"
+	title_step "etcupdate -> $BE_NAME"
+	run etcupdate -p -D "$BEMNT"
+	etc_resolve || die "etcupdate -p left conflicts in $BE_NAME;" \
+	    "installworld needs them merged"
+	say "Installing the new userland into $BE_NAME"
+	title_step "installworld -> $BE_NAME"
+	run make installworld DESTDIR="$BEMNT"
+	say "Merging the remaining /etc changes into $BE_NAME"
+	title_step "etcupdate -> $BE_NAME"
+	run etcupdate -B -D "$BEMNT"
+	if ! etc_resolve; then
+		echo "WARNING: they stop the next etcupdate: resolve them" >&2
+		echo "         (etcupdate resolve) once $BE_NAME is booted" >&2
+	fi
+	ask "Run 'make delete-old' in $BE_NAME (removes obsolete files)?" \
+	    && run make -DBATCH_DELETE_OLD_FILES delete-old DESTDIR="$BEMNT"
+
+	# copied whole beside the live loaders first: one that runs out of
+	# space must not be left truncated where the firmware may boot it
+	_once=
+	if [ -n "$BOOTFS" ] && check_bootfs; then
+		_once=$BOOTFS/$(once_loader "$BE_NAME")
+		say "Copying $BE_NAME's loader to $_once"
+		run mkdir -p "$(dirname "$_once")"
+		if ! cp "$BEMNT/boot/loader.efi" "$_once.new"; then
+			rm -f "$_once.new"
+			die "cannot write $_once.new (space on $BOOTFS?)"
+		fi
+		run mv -f "$_once.new" "$_once"
+	else
+		echo "WARNING: no boot partition: $BE_NAME boots through the" \
+		     "default loader" >&2
+	fi
+	_fw=no
+	FW_NUM=
+	if [ "$FIRMWARE" = yes ] && [ -n "$_once" ]; then
+		if fw_bootnext "$BE_NAME" "$_once"; then
+			_fw=yes
+		elif [ -n "$FW_NUM" ]; then
+			echo "WARNING: Boot$FW_NUM was made but BootNext could not" \
+			     "be set: the next boot goes through the default" \
+			     "loader" >&2
+		else
+			echo "WARNING: no BootNext: the next boot goes through" \
+			     "the default loader" >&2
+		fi
+	fi
+
+	run bectl umount "$BE_NAME"
+	rmdir "$BEMNT"
+	BEMNT=
+	run bectl activate -t "$BE_NAME"
+	BE_MADE=no
+
+	log "Done"
+	if [ "$_fw" = yes ]; then
+		echo "Next boot only: $BE_NAME, through its own loader" \
+		     "($(fw_label "$BE_NAME"), BootNext)."
+		_keep="$SELF -K $BE_NAME -F"
+	else
+		echo "Next boot only: $BE_NAME, through the default loader."
+		[ -n "$_once" ] && echo "Its own, ${_once#"$BOOTFS"/}, can be" \
+		    "picked from the firmware's boot menu."
+		_keep="$SELF -K $BE_NAME"
+	fi
+	_drop="bectl destroy $BE_NAME${_once:+; rm $_once}"
+	[ -n "$FW_NUM" ] && _drop="$_drop; efibootmgr -B -b $FW_NUM"
+	cat <<-EOF
+	Any later boot, a reset after a failed one included, goes back
+	to $(be_running).
+	  1. reboot, verify (uname -a; services)
+	  2. keep it:  $_keep
+	     drop it:  $_drop
+	EOF
 	exit 0
 fi
 
