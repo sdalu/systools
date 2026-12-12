@@ -5,7 +5,8 @@
 # Rebuild and install world + kernel from /usr/src, following the
 # canonical sequence of UPDATING (COMMON ITEMS) in a single pass,
 # with one manual reboot at the end.  Builds run unattended; every
-# install step asks first.  Intended for minor/releng upgrades.
+# install step asks first.  Intended for minor/releng upgrades; a
+# major one (-M) is done in two runs, a reboot between them.
 #
 # Build and install can run on different machines sharing /usr/src
 # and /usr/obj (NFS, same paths): -b on the build host stops after
@@ -13,8 +14,10 @@
 # installs from that build.  Same -s/-m on both sides.
 #
 #   ┌───────────────┐
-#   │   preflight   │  git fetch of /usr/src, merge offered when
-#   │               │  behind (not with -N); src revision + latest
+#   │   preflight   │  -R/-M: switch to the newest releng; git
+#   │               │  fetch of /usr/src, merge offered when
+#   │               │  behind (-p: fast-forward unasked; none
+#   │               │  with -N); src revision + latest
 #   │               │  UPDATING entry; tmux/
 #   │               │  screen check; mount the boot FAT, loading
 #   └───────┬───────┘  msdosfs while modules still match the kernel
@@ -95,9 +98,53 @@
 # Run as root; started by another user, it restarts itself through
 # su(1), which asks for root's password.
 #
-# usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-s src.conf] [-m make.conf]
-#                       [-e loader] [-l logfile] [-d] [-r [user@]host]
+# usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-p] [-R | -M]
+#                       [-s src.conf] [-m make.conf] [-e loader]
+#                       [-l logfile] [-d] [-r [user@]host]
 #   -j njobs   parallel make jobs (default: hw.ncpu)
+#   -b         build only: buildworld + buildkernel, then stop;
+#              nothing installed, boot partition untouched
+#   -N         install only, from the existing /usr/obj (a -b run, here
+#              or on a build host sharing it); same -s/-m as the build
+#   -E         resume a run stopped in or after the /etc merge: from
+#              etcupdate -B on (delete-old, EFI loader); no boot env.
+#   -p         fast-forward /usr/src to its upstream, unasked; stops on
+#              local commits.  Not with -N/-E
+#   -R         switch /usr/src to the newest releng of its major
+#              (14.2 -> 14.3), then pull as -p; refuses uncommitted
+#              changes and local commits.  Not with -N/-E
+#   -M         as -R, to the next major only (14.x -> 15.y), else as -R;
+#              install the kernel, reboot, then run -N for world
+#   -s file    build and install with this src.conf (SRCCONF)
+#   -m file    build and install with this make.conf; KERNCONF from it
+#   -e loader  also update this EFI loader, relative to the boot
+#              partition (EFI/custom/loader.efi); not with -b
+#   -l file    record the run here
+#              (default /var/log/upgrade-src/YYYYMMDD-HHMMSS.log)
+#   -d         trace every command (set -x)
+#   -r [user@]host
+#              run on host in tmux session upgrade-src, as root (a user@
+#              logs in as user, then su asks root's password there);
+#              -r again re-attaches; paths are the host's
+#
+# Options in detail:
+#   -p         pull: after the fetch, fast-forward the /usr/src branch
+#              to its upstream without asking; stops when the branch
+#              has local commits.  Not with -N or -E.
+#   -R         switch /usr/src to the newest releng/X.Y of its major
+#              (releng/14.2 -> releng/14.3), X taken from the branch
+#              when it is releng/X.Y or stable/X, else from the
+#              running kernel; then pulls as -p.  Not with -N or -E.
+#   -M         as -R, to the newest releng of the next major after the
+#              running kernel's, never further (14.x -> releng/15.Y);
+#              where that major has no release yet, does what -R does.
+#              Install the kernel only, reboot, then run -N for world.
+#              -R and -M take only a branch whose newvers.sh says
+#              RELEASE (a newer one at BETA or RC is named and passed
+#              over), never one older than the running system, and
+#              refuse a tree with uncommitted changes (untracked files
+#              stay) or with local commits.  The branch is made
+#              locally, tracking the remote.
 #   -b         build only: buildworld + buildkernel, then stop; the
 #              boot partition is not mounted and nothing is installed
 #   -N         install only: skip buildworld/buildkernel and install
@@ -183,14 +230,23 @@ OPT_LOADER=
 OPT_NJOBS=
 REMOTE=
 DEBUG=no
+PULL=no
+SWITCH=
 ARGS="$*"
 
-usage() { sed -n '/^# usage:/,/^#$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+help() { sed -n '/^# usage:/,/^#$/s/^# \{0,1\}//p' "$0"; }
+usage() { help >&2; exit 2; }
+# asked for: stdout and success; a wrong option goes through usage
+case "${1:-}" in --help|-h) help; exit 0 ;; esac
 
-while getopts bdEe:j:l:Nm:r:s:h opt; do
+while getopts bdEe:j:l:MNm:pRr:s:h opt; do
 	case "$opt" in
 	b) BUILD_ONLY=yes ;;
 	d) DEBUG=yes ;;
+	p) PULL=yes ;;
+	# one target only: -R -M would leave the last one silently winning
+	R) [ -z "$SWITCH" ] || usage; SWITCH=R ;;
+	M) [ -z "$SWITCH" ] || usage; SWITCH=M ;;
 	E) RESUME_ETC=yes; SKIP_BUILD=yes ;;
 	e) OPT_LOADER=$OPTARG ;;
 	l) OPT_LOG=$OPTARG ;;
@@ -208,6 +264,8 @@ done
 [ "$OPTIND" -gt "$#" ] || usage
 [ "$BUILD_ONLY" = yes ] && [ "$SKIP_BUILD" = yes ] && usage
 [ "$BUILD_ONLY" = yes ] && [ -n "$OPT_LOADER" ] && usage
+# -N and -E install the tree as built: it must not move
+[ "$SKIP_BUILD" = yes ] && { [ "$PULL" = yes ] || [ -n "$SWITCH" ]; } && usage
 # -e is a file below the boot partition: an absolute path or a ..
 # would write outside it, and a . or a trailing / names a directory
 case "$OPT_LOADER" in
@@ -308,6 +366,8 @@ if [ -n "$REMOTE" ]; then
 	_rcmd="sh $_rscript"
 	[ -n "$OPT_NJOBS" ] && _rcmd="$_rcmd -j $(shquote "$OPT_NJOBS")"
 	[ "$BUILD_ONLY" = yes ] && _rcmd="$_rcmd -b"
+	[ "$PULL" = yes ] && _rcmd="$_rcmd -p"
+	[ -n "$SWITCH" ] && _rcmd="$_rcmd -$SWITCH"
 	if [ "$RESUME_ETC" = yes ]; then
 		_rcmd="$_rcmd -E"
 	elif [ "$SKIP_BUILD" = yes ]; then
@@ -1064,7 +1124,14 @@ src_sync() {
 	srcgit log --oneline --no-decorate -n 20 'HEAD..@{upstream}' \
 	    | sed 's/^/    /'
 	[ "$_behind" -gt 20 ] && echo "    ..."
-	if [ "$_ahead" -eq 0 ]; then
+	if [ "$PULL" = yes ]; then
+		[ "$_ahead" -eq 0 ] \
+		    || die "$_branch has $_ahead local commit(s): -p only" \
+		           "fast-forwards; merge $_up by hand, or run without -p"
+		say "Fast-forwarding $_branch to $_up (-p)"
+		srcgit_owner merge --ff-only "$_up" \
+		    || die "the fast-forward failed (local changes in the way?)"
+	elif [ "$_ahead" -eq 0 ]; then
 		ask "Fast-forward $_branch to $_up?" || return 0
 		srcgit_owner merge --ff-only "$_up" \
 		    || die "the fast-forward failed (local changes in the way?)"
@@ -1077,7 +1144,144 @@ src_sync() {
 		           "(or git merge --abort), then run again"
 	fi
 }
-[ "$SKIP_BUILD" = yes ] || src_sync
+
+# The newest releng/$2.* on remote $1 whose newvers.sh says RELEASE,
+# as X.Y: a branch is made at BETA1, weeks before its release, and a
+# newer one still at BETA or RC is named and passed over
+newest_releng() {
+	local _v _b
+	for _v in $(srcgit for-each-ref --format='%(refname:strip=4)' \
+	                "refs/remotes/$1/releng/$2.*" \
+	            | grep -E '^[0-9]+\.[0-9]+$' | sort -t . -k 2,2nr); do
+		_b=$(srcgit show "$1/releng/$_v:sys/conf/newvers.sh" 2>/dev/null \
+		     | sed -n 's/^BRANCH="\([^"]*\)".*/\1/p')
+		case "$_b" in
+		RELEASE*) echo "$_v"; return 0 ;;
+		esac
+		say "releng/$_v is at ${_b:-an unknown stage}, not a release:" \
+		    "passed over"
+	done
+	return 1
+}
+
+# True when version $1 (X.Y) is older than $2
+ver_lt() {
+	[ "${1%%.*}" -lt "${2%%.*}" ] \
+	    || { [ "${1%%.*}" -eq "${2%%.*}" ] && [ "${1#*.}" -lt "${2#*.}" ]; }
+}
+
+# -R/-M: put $SRCDIR on the newest releng release of the running
+# major (-R) or of the next one (-M); src_sync then pulls it.  The
+# running kernel bounds the target: a source upgrade is supported
+# within a major or to the next one, never across two, and never
+# down to an older release.
+src_switch() {
+	local _run _runver _runmaj _branch _cur='' _major _remote _target _dirty
+	local _local
+	have_git || die "-$SWITCH: $SRCDIR is not a git checkout"
+	# the branch, new or not, is then brought to its upstream unasked:
+	# the newest release was asked for
+	PULL=yes
+	_run=$(uname -r)
+	_runver=${_run%%-*}
+	case "$_runver" in
+	[0-9]*.[0-9]*) ;;
+	*) die "-$SWITCH: no X.Y version in the running kernel's $_run" ;;
+	esac
+	_runmaj=${_runver%%.*}
+	_branch=$(srcgit symbolic-ref --short -q HEAD) || _branch=
+	case "$_branch" in
+	releng/[0-9]*.[0-9]*) _cur=${_branch#releng/}; _major=${_cur%%.*} ;;
+	stable/[0-9]*)        _major=${_branch#stable/} ;;
+	*)                    _major=$_runmaj ;;
+	esac
+	_remote=$(srcgit config "branch.$_branch.remote" 2>/dev/null) \
+	    || _remote=origin
+	# the name goes on the su line: nothing a shell would expand
+	case "$_remote" in
+	''|*[!A-Za-z0-9._-]*) die "remote $_remote: a name su cannot pass" ;;
+	esac
+	log "Source switch (-$SWITCH, running $_run)"
+	srcgit_owner fetch "$_remote" \
+	    || die "the fetch from $_remote failed: the newest releng is unknown"
+	_target=
+	if [ "$SWITCH" = M ]; then
+		if _target=$(newest_releng "$_remote" $((_runmaj + 1))); then
+			_major=$((_runmaj + 1))
+		else
+			say "No $((_runmaj + 1)).x release on $_remote yet:" \
+			    "doing what -R does"
+		fi
+	fi
+	if [ "$_major" -ne "$_runmaj" ] && [ "$_major" -ne $((_runmaj + 1)) ]
+	then
+		die "$SRCDIR is on $_branch, $_major.x, but the running system" \
+		    "is $_runver: an upgrade goes to $_runmaj.x or" \
+		    "$((_runmaj + 1)).x only"
+	fi
+	if [ -z "$_target" ]; then
+		_target=$(newest_releng "$_remote" "$_major") \
+		    || die "no releng/$_major.* release on $_remote"
+	fi
+	ver_lt "$_target" "$_runver" \
+	    && die "releng/$_target is older than the running $_runver"
+	[ -n "$_cur" ] && ver_lt "$_target" "$_cur" \
+	    && die "releng/$_target is older than $SRCDIR's $_branch"
+	case "$_run" in
+	*-RELEASE*) ;;
+	*)	echo "WARNING: the running system is $_run, not a release:" >&2
+		echo "         releng/$_target may hold older sources." >&2
+		ask "Switch to releng/$_target anyway?" || exit 0 ;;
+	esac
+	# before the already-there return: a tree left on the new major by
+	# an earlier run builds a major upgrade too
+	if [ "$_major" -gt "$_runmaj" ]; then
+		echo "WARNING: releng/$_target is a new major release" \
+		     "($_runver -> $_target)." >&2
+		echo "         UPDATING: boot the new kernel before installing" >&2
+		echo "         world.  Answer yes to the kernel only, reboot," >&2
+		echo "         then run again with -N for world; afterwards" >&2
+		echo "         reinstall every package (pkg upgrade -f)." >&2
+		ask "Go on with releng/$_target?" || exit 0
+	fi
+	if [ "$_branch" = "releng/$_target" ]; then
+		say "$SRCDIR is already on releng/$_target, the newest release"
+		return 0
+	fi
+	# a switch would carry them onto other sources, or refuse midway
+	_dirty=$(srcgit status --porcelain --untracked-files=no)
+	if [ -n "$_dirty" ]; then
+		echo "$SRCDIR has uncommitted changes:" >&2
+		printf '%s\n' "$_dirty" | sed 's/^/    /' >&2
+		die "commit them or set them aside, then run again" \
+		    "(they are not taken to releng/$_target)"
+	fi
+	# commits on no branch of the remote are local patches: the switch
+	# would leave them behind, and the build would lack them unsaid
+	_local=$(srcgit log --oneline --no-decorate HEAD --not \
+	             --remotes="$_remote") \
+	    || die "cannot list the local commits of ${_branch:-HEAD}"
+	if [ -n "$_local" ]; then
+		echo "${_branch:-HEAD} has commits on no $_remote branch:" >&2
+		printf '%s\n' "$_local" | sed 's/^/    /' >&2
+		die "carry them yourself (git switch --track" \
+		    "$_remote/releng/$_target, then git cherry-pick), or drop" \
+		    "them, then run again (they are not taken to" \
+		    "releng/$_target)"
+	fi
+	say "Switching $SRCDIR from ${_branch:-a detached HEAD}" \
+	    "to releng/$_target"
+	if srcgit show-ref --verify -q "refs/heads/releng/$_target"; then
+		srcgit_owner switch "releng/$_target"
+	else
+		srcgit_owner switch --track "$_remote/releng/$_target"
+	fi || die "git switch to releng/$_target failed"
+}
+
+if [ "$SKIP_BUILD" = no ]; then
+	[ -z "$SWITCH" ] || src_switch
+	src_sync
+fi
 
 log "Preflight"
 echo "Running system : $(uname -sr) ($(uname -m))"
