@@ -159,6 +159,17 @@
 #              run on host in tmux session upgrade-src, as root (a user@
 #              logs in as user, then su asks root's password there);
 #              -r again re-attaches; paths are the host's
+#   examples:
+#     upgrade-src.sh -p          pull the branch, build, install
+#     upgrade-src.sh -M          to the newest release, a new major too
+#     upgrade-src.sh -K NAME     from inside NAME, once it works: keep it
+#     upgrade-src.sh -b -s /etc/src-pi.conf -m /etc/make-pi.conf
+#                                build only, for another configuration;
+#     upgrade-src.sh -N -s /etc/src-pi.conf -m /etc/make-pi.conf
+#                                then install on each target sharing
+#                                /usr/src and /usr/obj, same -s and -m
+#     upgrade-src.sh -E          resume a run stopped in the /etc merge
+#     upgrade-src.sh -r host -p  the same as -p, on host, in tmux
 #
 # Options in detail:
 #   -p         pull: after the fetch, fast-forward the /usr/src branch
