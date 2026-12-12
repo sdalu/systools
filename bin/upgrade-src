@@ -13,7 +13,9 @@
 # installs from that build.  Same -s/-m on both sides.
 #
 #   ┌───────────────┐
-#   │   preflight   │  src revision + latest UPDATING entry; tmux/
+#   │   preflight   │  git fetch of /usr/src, merge offered when
+#   │               │  behind (not with -N); src revision + latest
+#   │               │  UPDATING entry; tmux/
 #   │               │  screen check; mount the boot FAT, loading
 #   └───────┬───────┘  msdosfs while modules still match the kernel
 #           ▼
@@ -32,10 +34,10 @@
 #   │     [ask]     │  make installkernel (old → /boot/kernel.old)
 #   └───────┬───────┘
 #           ▼
-#   ┌───────────────┐  etcupdate -p; make installworld;
-#   │ installworld  │  etcupdate -B (+ resolve); [ask] delete-old;
-#   │     [ask]     │  warned against if the kernel was skipped
-#   └───────┬───────┘
+#   ┌───────────────┐  etcupdate -p (+ resolve -p, stops if left
+#   │ installworld  │  unresolved); make installworld; etcupdate -B
+#   │     [ask]     │  (+ resolve); [ask] delete-old; warned against
+#   └───────┬───────┘  if the kernel was skipped; -E starts at -B
 #           ▼
 #   ┌───────────────┐  only after installworld (loader.efi belongs
 #   │  EFI loader   │  to world); sha256-verified overwrite, then
@@ -48,12 +50,14 @@
 # -- BEFORE installkernel, while the modules on disk still match the
 # running kernel; afterwards loading msdosfs may no longer be
 # possible and the new loader could not be copied.  When /etc/fstab
-# names no /boot/msdos or /boot/efi, the EFI system partition on the
-# disk holding / (through its ZFS pool, labels and .eli) is offered
-# instead: mounted on /boot/efi for the run, unmounted on exit.
+# names no /boot/msdos or /boot/efi, the boot partition on the disk
+# holding / (through its ZFS pool, labels and .eli) is offered
+# instead -- the EFI system partition, else an MBR FAT slice (as a
+# Raspberry Pi boots from) -- mounted for the run on /boot/efi or
+# /boot/msdos respectively, unmounted on exit.
 #
-# EFI loader update, for each candidate file (EFI/BOOT/boot<arch>.efi
-# and EFI/freebsd/loader.efi):
+# EFI loader update, for each candidate file (EFI/BOOT/boot<arch>.efi,
+# EFI/freebsd/loader.efi, and the one -e names):
 #
 #   loader file found on the boot partition
 #   │
@@ -64,10 +68,13 @@
 #
 # ("old loader" is /boot/loader.efi as hashed at script start, i.e.
 # before installworld replaces it.)  If no loader file exists at all,
-# offers to create EFI/BOOT/boot<arch>.efi.  Only when this wrote a
-# loader on the primary partition are the other efi/fat partitions,
-# found by scanning gpart, offered one by one (a primary left as it
-# was, up to date or declined, has nothing new to spread):
+# offers to create EFI/BOOT/boot<arch>.efi.  The other efi/fat
+# partitions, found by scanning gpart, are then offered one by one;
+# when no loader was written on the primary (up to date, or not ours
+# and declined), only those that still need it are: a previous
+# FreeBSD loader, an empty loader file, or -- on a replica, carrying
+# the primary's volume label as each disk of a mirrored root may --
+# any loader differing from the new one (see holds_stale_loader):
 #
 #   other efi/fat partitions (gpart scan, primary excluded)
 #   │
@@ -77,31 +84,57 @@
 # dd cloning refuses targets that are mounted (glabel aliases are
 # resolved to raw devices first).
 #
-# Run inside screen/tmux: buildworld takes hours on small machines.
+# On a Raspberry Pi (a config.txt on the boot partition), the files
+# its firmware and U-Boot boot from are compared with the rpi-firmware
+# and u-boot-rpi* packages and the differences reported; they are
+# never copied (see firmware_report).
 #
-# usage: upgrade-src.sh [-j njobs] [-b | -N] [-s src.conf] [-m make.conf]
-#                       [-l logfile] [-d] [-r host]
+# Run inside screen/tmux: buildworld takes hours on small machines.
+# Run as root; started by another user, it restarts itself through
+# su(1), which asks for root's password.
+#
+# usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-s src.conf] [-m make.conf]
+#                       [-e loader] [-l logfile] [-d] [-r [user@]host]
 #   -j njobs   parallel make jobs (default: hw.ncpu)
 #   -b         build only: buildworld + buildkernel, then stop; the
 #              boot partition is not mounted and nothing is installed
 #   -N         install only: skip buildworld/buildkernel and install
 #              from the existing /usr/obj (a -b run, here or on the
 #              build host, or an interrupted run resumed)
+#   -E         resume after installworld, for a run that stopped in
+#              or after the /etc merge: install nothing, and go on
+#              from etcupdate -B (conflicts, delete-old, the EFI
+#              loader); /usr/obj is checked as with -N.  No boot
+#              environment is offered: the system is half-upgraded.
 #   -s file    build and install with this src.conf (SRCCONF)
 #              instead of the default one
 #   -m file    build and install with this make.conf (__MAKE_CONF)
 #              instead of /etc/make.conf; KERNCONF is read from it
+#   -e loader  also update this EFI loader file, for a firmware that
+#              boots another one than the two default ones; named
+#              relative to the boot partition (EFI/custom/loader.efi)
+#              and offered for creation where it does not exist.
+#              Not with -b; without a boot partition the run stops.
 #   -l file    record the run there instead of the default
 #              /var/log/upgrade-src/YYYYMMDD-HHMMSS.log
 #   -d         debug: trace every command the script runs (set -x)
-#   -r host    run on host instead: copy this script there and run
-#              it as root@host inside a tmux session named
+#   -r [user@]host
+#              run on host instead: copy this script there and run
+#              it as user@host (default root) inside a tmux session named
 #              upgrade-src, so a dropped ssh does not kill the
 #              build; -r again re-attaches to a run still going.
 #              At its end the session waits for Enter, so the
-#              last lines stay on screen.
+#              last lines stay on screen.  As a user other than
+#              root, the copy restarts itself through su there, which
+#              asks for root's password in the session; -r re-attaches
+#              only with the same user.
 #              The other options are passed on, and their paths
 #              are the host's.
+#
+# etcupdate exits 0 when a merge leaves conflicts, and refuses every
+# later update until they are resolved: conflicts are resolved where
+# they appear, and any left over from an earlier run are offered for
+# resolution in preflight, before any build or install question.
 #
 # Every run is recorded by script(1): the build output, each prompt
 # and the answer typed, the -d trace, and the exit status, under a
@@ -140,23 +173,28 @@ SRCDIR=/usr/src
 NJOBS=$(sysctl -n hw.ncpu)
 SKIP_BUILD=no
 BUILD_ONLY=no
+RESUME_ETC=no
 OPT_SRCCONF=
 OPT_MAKECONF=
 OPT_LOG=
+OPT_LOADER=
 OPT_NJOBS=
 REMOTE=
 DEBUG=no
 ARGS="$*"
 
-usage() { sed -n '/^# usage:/,/^$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '/^# usage:/,/^#$/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 
-while getopts bdj:l:Nm:r:s:h opt; do
+while getopts bdEe:j:l:Nm:r:s:h opt; do
 	case "$opt" in
 	b) BUILD_ONLY=yes ;;
 	d) DEBUG=yes ;;
+	E) RESUME_ETC=yes; SKIP_BUILD=yes ;;
+	e) OPT_LOADER=$OPTARG ;;
 	l) OPT_LOG=$OPTARG ;;
 	j) NJOBS=$OPTARG; OPT_NJOBS=$OPTARG ;;
-	r) REMOTE=$OPTARG ;;
+	# an empty host (an unset variable) would run here instead
+	r) REMOTE=$OPTARG; [ -n "$REMOTE" ] || usage ;;
 	N) SKIP_BUILD=yes ;;
 	m) OPT_MAKECONF=$OPTARG ;;
 	s) OPT_SRCCONF=$OPTARG ;;
@@ -167,6 +205,12 @@ done
 # recorded copy that is passed the same arguments
 [ "$OPTIND" -gt "$#" ] || usage
 [ "$BUILD_ONLY" = yes ] && [ "$SKIP_BUILD" = yes ] && usage
+[ "$BUILD_ONLY" = yes ] && [ -n "$OPT_LOADER" ] && usage
+# -e is a file below the boot partition: an absolute path or a ..
+# would write outside it, and a . or a trailing / names a directory
+case "$OPT_LOADER" in
+/*|.|..|../*|*/.|*/..|*/../*|*/) usage ;;
+esac
 case "$NJOBS" in
 ''|*[!0-9]*|0) usage ;;
 esac
@@ -217,15 +261,38 @@ remote_ssh() {
 }
 
 # -r: the work is done on the host, by a copy of this script run there
-# as root; this side only copies it, connects and re-attaches.  The
-# remote command is wrapped in sh -c because root's login shell may
-# be csh.
+# as root (through su when user@ names another login); this side only
+# copies it, connects and re-attaches.  The remote command is wrapped
+# in sh -c because the login shell may be csh.  Each user gets their
+# own copy: /var/tmp is sticky, so one cannot replace another's.
 if [ -n "$REMOTE" ]; then
 	case "$REMOTE" in
-	*@*) die "-r takes a host name: the run logs in as root" ;;
+	*@*) _ruser=${REMOTE%%@*}; REMOTE=${REMOTE#*@} ;;
+	*)   _ruser=root ;;
 	esac
-	_rhost=root@$REMOTE
-	_rscript=/var/tmp/upgrade-src.sh
+	# the user names a file below: a / or a quote would escape it
+	case "$_ruser" in
+	''|*[!A-Za-z0-9._-]*) die "-r: bad user name: $_ruser" ;;
+	esac
+	case "$REMOTE" in
+	''|*@*) die "-r takes [user@]host" ;;
+	esac
+	_rhost=$_ruser@$REMOTE
+	# the values cross csh twice (the login shell, then tmux's): csh
+	# takes a ! as a history event even between single quotes, and
+	# cannot quote a newline
+	for _a in "$OPT_SRCCONF" "$OPT_MAKECONF" "$OPT_LOG" "$OPT_LOADER"; do
+		case "$_a" in
+		*'!'*|*'
+'*)		die "-r: a value with a ! or a newline cannot reach" \
+			    "$REMOTE through csh: $_a" ;;
+		esac
+	done
+	if [ "$_ruser" = root ]; then
+		_rscript=/var/tmp/upgrade-src.sh
+	else
+		_rscript=/var/tmp/upgrade-src.$_ruser.sh
+	fi
 	ssh "$_rhost" tmux has-session -t upgrade-src 2>/dev/null
 	case $? in
 	0)	# a new copy must not replace the script a run is reading
@@ -239,10 +306,15 @@ if [ -n "$REMOTE" ]; then
 	_rcmd="sh $_rscript"
 	[ -n "$OPT_NJOBS" ] && _rcmd="$_rcmd -j $(shquote "$OPT_NJOBS")"
 	[ "$BUILD_ONLY" = yes ] && _rcmd="$_rcmd -b"
-	[ "$SKIP_BUILD" = yes ] && _rcmd="$_rcmd -N"
+	if [ "$RESUME_ETC" = yes ]; then
+		_rcmd="$_rcmd -E"
+	elif [ "$SKIP_BUILD" = yes ]; then
+		_rcmd="$_rcmd -N"
+	fi
 	[ -n "$OPT_SRCCONF" ] && _rcmd="$_rcmd -s $(shquote "$OPT_SRCCONF")"
 	[ -n "$OPT_MAKECONF" ] && _rcmd="$_rcmd -m $(shquote "$OPT_MAKECONF")"
 	[ -n "$OPT_LOG" ] && _rcmd="$_rcmd -l $(shquote "$OPT_LOG")"
+	[ -n "$OPT_LOADER" ] && _rcmd="$_rcmd -e $(shquote "$OPT_LOADER")"
 	[ "$DEBUG" = yes ] && _rcmd="$_rcmd -d"
 	# the session ends with the run, and tmux then clears the screen:
 	# wait for Enter so its last lines can be read.  sh -c, as tmux
@@ -259,12 +331,49 @@ if [ -n "$REMOTE" ]; then
 	remote_ssh -t "$_rhost" "sh -c $(shquote "$_remote")"
 fi
 
-[ "$(id -u)" -eq 0 ] || die "must be run as root"
+# The build checks the tree's untracked files for changes: a log
+# growing there would fail a finished build.  Checked on the path as
+# given here, before su asks anything, and again once its directory
+# exists, through symlinks.
+in_srcdir() { case "$1/" in "$SRCDIR"/*) return 0 ;; esac; return 1; }
+case "$OPT_LOG" in
+'') ;;
+/*) in_srcdir "$OPT_LOG" && die "-l: the log cannot be inside $SRCDIR" ;;
+*)  in_srcdir "$PWD/$OPT_LOG" \
+        && die "-l: the log cannot be inside $SRCDIR" ;;
+esac
+
+# Not root: restart through su(1), which asks for root's password.
+# su hands its command to root's shell, which may be csh, where a !
+# in an argument would be a history event: the arguments travel
+# sh-quoted in the environment (su keeps it, and the cwd, so
+# relative paths still hold), and root's shell gets a fixed line.
+# csh cannot expand a variable holding a newline inside "".
+if [ "$(id -u)" -ne 0 ]; then
+	UPGRADE_SRC_SU="exec /bin/sh $(shquote "$0")"
+	for _a in "$@"; do
+		case "$_a" in
+		*'
+'*)	die "not root, and an argument holds a newline su cannot pass" ;;
+		esac
+		UPGRADE_SRC_SU="$UPGRADE_SRC_SU $(shquote "$_a")"
+	done
+	export UPGRADE_SRC_SU
+	echo "Not root: restarting through su" >&2
+	# shellcheck disable=SC2016 # expanded by root's shell, not here
+	exec su root -c 'exec /bin/sh -c "$UPGRADE_SRC_SU"'
+fi
+unset UPGRADE_SRC_SU
 
 # The run restarts itself under script(1), which records it whole;
 # UPGRADE_SRC_LOG tells the recorded copy it is the one to do the
 # work.  The cwd is still the caller's, so relative paths in the
 # arguments mean what they meant.
+#
+# sh reads a script as it runs it: an edit of this file during a run
+# of hours would have it execute shifted text.  The recorded run reads
+# a private copy instead; UPGRADE_SRC_SELF keeps the name it was
+# started as, for the commands it tells the user to run.
 if [ -z "${UPGRADE_SRC_LOG:-}" ]; then
 	if [ -n "$OPT_LOG" ]; then
 		case "$OPT_LOG" in
@@ -276,23 +385,50 @@ if [ -z "${UPGRADE_SRC_LOG:-}" ]; then
 	fi
 	mkdir -p "$(dirname "$UPGRADE_SRC_LOG")" \
 	    || die "cannot create $(dirname "$UPGRADE_SRC_LOG")"
+	in_srcdir "$(realpath "$(dirname "$UPGRADE_SRC_LOG")")" \
+	    && die "-l: the log cannot be inside $SRCDIR (through a symlink)"
 	export UPGRADE_SRC_LOG
+	UPGRADE_SRC_SELF=$0
+	export UPGRADE_SRC_SELF
+	_self=$(mktemp /var/tmp/upgrade-src.run.XXXXXX) \
+	    || die "cannot create a copy of the script in /var/tmp"
+	trap 'rm -f "$_self"; title_pop' EXIT
+	trap 'exit 129' HUP
+	trap 'exit 143' TERM
+	cp "$0" "$_self" || die "cannot copy $0 to $_self"
+	title_push "upgrade-src: $(hostname -s)"
 	echo "Recording this run in $UPGRADE_SRC_LOG" >&2
-	script -q -t 1 "$UPGRADE_SRC_LOG" /bin/sh "$0" "$@"
+	script -q -t 1 "$UPGRADE_SRC_LOG" /bin/sh "$_self" "$@"
 	_status=$?
 	echo "Run recorded in $UPGRADE_SRC_LOG (exit status $_status)" >&2
 	exit "$_status"
 fi
+SELF=${UPGRADE_SRC_SELF:-$0}
+unset UPGRADE_SRC_SELF
 
 echo "=== upgrade-src.sh run"
 echo "Started        : $(date '+%Y-%m-%d %H:%M:%S %z')"
 echo "Host           : $(hostname)"
 echo "Kernel         : $(uname -a)"
-echo "Command        : $0 $ARGS"
+echo "Command        : $SELF $ARGS"
 echo "Log            : $UPGRADE_SRC_LOG"
+# What on_exit undoes, set while it holds: TMPMNT, a secondary boot
+# partition mounted on a temporary directory; BOOTFS_RO=yes, the boot
+# partition remounted read-only for a dd clone
+TMPMNT=
+BOOTFS_RO=no
+
 # $? is taken first: the echo after it would reset it to 0
 on_exit() {
 	local _rc=$?
+	if [ -n "$TMPMNT" ]; then
+		echo "--> Unmounting $TMPMNT" >&2
+		umount "$TMPMNT" && rmdir "$TMPMNT"
+	fi
+	if [ "$BOOTFS_RO" = yes ]; then
+		echo "--> Remounting $BOOTFS read-write" >&2
+		mount -u -o rw "$BOOTFS"
+	fi
 	if [ "${BOOTFS_TEMP:-no}" = yes ] && bootfs_mounted; then
 		echo "--> Unmounting $BOOTFS, mounted for this run only" >&2
 		umount "$BOOTFS"
@@ -300,7 +436,12 @@ on_exit() {
 	echo
 	echo "=== [$(date '+%H:%M:%S')] exit status $_rc"
 }
+# FreeBSD sh dies of a signal without running the EXIT trap: each
+# signal is turned into an exit, with the shell's 128+N status
 trap on_exit EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ "$DEBUG" = yes ]; then
 	PS4='+ '
@@ -354,18 +495,26 @@ for _d in /boot/msdos /boot/efi; do
 	fi
 done
 
-# The EFI system partition on the disk(s) holding /, for a system
-# whose fstab names no boot filesystem: the first one found, the
-# others being offered later as secondary boot partitions.  Root on
-# ZFS is followed through its pool's leaf vdevs; a label or a .eli
-# is resolved to its partition, the partition to its disk.
+# The boot partition on the disk(s) holding /, for a system whose
+# fstab names no boot filesystem, as "device mountpoint": an EFI
+# system partition (GPT efi, on /boot/efi), else the FAT slice an MBR
+# disk boots from (fat16/fat32, on /boot/msdos: a Raspberry Pi's
+# firmware reads only that one).  The first one found; the others are
+# offered later as secondary boot partitions.  Root on ZFS is
+# followed through its pool's leaf vdevs; a label or a .eli is
+# resolved to its partition, the partition to its disk.
 root_esp() {
-	local _src _v _p _disk
+	local _src _v _p _disk _found
 	_src=$(mount -p | awk '$2 == "/" { print $1; exit }')
 	case "$_src" in
 	/dev/*) _v=$_src ;;
+	# the members that hold / now first: a REMOVED or FAULTED one may
+	# be a disk the firmware no longer boots from, or not attached
 	*)	_v=$(zpool list -vHP "${_src%%/*}" 2>/dev/null \
-		     | awk -F '\t' '$2 ~ /^\/dev\// { print $2 }') ;;
+		     | awk -F '\t' '$2 ~ /^\/dev\// {
+		           if ($(NF-1) == "ONLINE") on = on " " $2
+		           else off = off " " $2 }
+		       END { print on off }') ;;
 	esac
 	for _p in $_v; do
 		_p=${_p#/dev/}
@@ -375,26 +524,38 @@ root_esp() {
 		esac
 		_disk=$(echo "$_p" | sed -E 's/(p[0-9]+|s[0-9]+[a-h]?)$//')
 		[ -n "$_disk" ] || continue
-		gpart show -p "$_disk" 2>/dev/null \
-		    | awk '$4 == "efi" { print $3; exit }' | grep . && return 0
+		_found=$(gpart show -p "$_disk" 2>/dev/null | awk '
+		    $4 == "efi" && !e { e = $3 }
+		    $4 ~ /^fat(16|32)/ && !f { f = $3 }
+		    END { if (e) print e, "/boot/efi"
+		          else if (f) print f, "/boot/msdos" }')
+		[ -n "$_found" ] && { echo "$_found"; return 0; }
 	done
 	return 1
 }
 
 # Set when the boot filesystem is not in fstab: BOOTFS_DEV is the
-# ESP found by root_esp, mounted by device; BOOTFS_TEMP says this run
-# mounted it and unmounts it on exit.
+# partition found by root_esp, mounted by device on ESP_MP;
+# BOOTFS_TEMP says this run mounted it and unmounts it on exit.
 BOOTFS_DEV=
 BOOTFS_TEMP=no
 ESP_DEV=
-[ -n "$BOOTFS" ] || ESP_DEV=$(root_esp)
+ESP_MP=
+if [ -z "$BOOTFS" ]; then
+	read -r ESP_DEV ESP_MP <<-EOF
+	$(root_esp)
+	EOF
+fi
 
 # Hash the CURRENT /boot/loader.efi now, before installworld replaces
 # it: it is the only reliable reference to recognize the previous
 # loader on the EFI partition(s).  A file merely named
 # bootaa64.efi/bootx64.efi could belong to another OS or firmware.
+# With -E, installworld has already replaced it: there is no
+# reference, and every loader found is shown and asked about.
 OLDLOADER_SHA=
-[ -f /boot/loader.efi ] && OLDLOADER_SHA=$(sha256 -q /boot/loader.efi)
+[ "$RESUME_ETC" = no ] && [ -f /boot/loader.efi ] \
+    && OLDLOADER_SHA=$(sha256 -q /boot/loader.efi)
 
 bootfs_mounted() {
 	[ -n "$BOOTFS" ] && mount | grep -q " on $BOOTFS "
@@ -421,7 +582,19 @@ verify_old_loader() {
 		say "$1 matches the previous /boot/loader.efi"
 		return 0
 	fi
-	echo "WARNING: $1 does NOT match the previous /boot/loader.efi:" >&2
+	if [ ! -s "$1" ]; then
+		echo "WARNING: $1 is EMPTY (a copy that ran out of space?):" \
+		     "nothing boots from it" >&2
+		ask "Replace it?"
+		return
+	fi
+	if [ -n "$OLDLOADER_SHA" ]; then
+		echo "WARNING: $1 does NOT match the previous" \
+		     "/boot/loader.efi:" >&2
+	else
+		echo "WARNING: the previous /boot/loader.efi was already" \
+		     "replaced (-E): $1 cannot be checked against it:" >&2
+	fi
 	ls -l "$1"
 	if grep -aq FreeBSD "$1"; then
 		echo "         (content does look like a FreeBSD EFI loader," >&2
@@ -461,8 +634,14 @@ check_bootfs() {
 	say "Verifying boot partition $BOOTFS is still mounted"
 	[ -n "$BOOTFS" ] || return 1
 	bootfs_mounted && return 0
-	say "$BOOTFS was unmounted: trying to remount (without kldload)"
-	bootfs_mount 2>/dev/null && return 0
+	# mount(8) of an msdosfs volume makes the kernel load msdosfs.ko
+	# itself when it is not resident: only remount over the module
+	# already in memory
+	if kldstat -q -m msdosfs; then
+		say "$BOOTFS is not mounted: trying to remount (msdosfs is" \
+		    "resident)"
+		bootfs_mount 2>/dev/null && return 0
+	fi
 	echo "WARNING: $BOOTFS is no longer mounted and cannot be remounted" >&2
 	echo "         (new kernel's msdosfs.ko cannot be loaded now)." >&2
 	echo "         Copy /boot/loader.efi to the EFI partition manually" >&2
@@ -507,7 +686,8 @@ update_loader() {
 	local _mp="$1" _done=no _newsha _f
 	say "Looking for EFI loaders to update under $_mp/EFI"
 	_newsha=$(sha256 -q /boot/loader.efi)
-	for _f in "$_mp/EFI/BOOT/$BOOTEFI" "$_mp/EFI/freebsd/loader.efi"; do
+	for _f in "$_mp/EFI/BOOT/$BOOTEFI" "$_mp/EFI/freebsd/loader.efi" \
+	          ${OPT_LOADER:+"$_mp/$OPT_LOADER"}; do
 		[ -f "$_f" ] || continue
 		if [ "$(sha256 -q "$_f")" = "$_newsha" ]; then
 			say "$_f is already identical to the new loader" \
@@ -528,11 +708,33 @@ update_loader() {
 			rm -f "$_f.new"
 			die "cannot write $_f.new (space on $_mp?); $_f left untouched"
 		fi
-		run mv "$_f" "$_f.old"
+		# an empty file is no fallback: the .old there is kept
+		if [ -s "$_f" ]; then
+			run mv "$_f" "$_f.old"
+		else
+			run rm "$_f"
+		fi
 		run mv "$_f.new" "$_f"
 		_done=yes
 		LOADER_WRITTEN=yes
 	done
+	# the file -e names is one the firmware is said to boot: a
+	# partition lacking it is not passed over in silence
+	if [ -n "$OPT_LOADER" ] && [ -e "$_mp/$OPT_LOADER" ] \
+	   && [ ! -f "$_mp/$OPT_LOADER" ]; then
+		# cp would put the loader inside a directory: no file there
+		# is what the firmware boots
+		echo "WARNING: $_mp/$OPT_LOADER (-e) is not a file:" \
+		     "left alone" >&2
+	elif [ -n "$OPT_LOADER" ] && [ ! -f "$_mp/$OPT_LOADER" ]; then
+		echo "WARNING: no $_mp/$OPT_LOADER (-e)" >&2
+		if ask "Create $_mp/$OPT_LOADER?"; then
+			run mkdir -p "$(dirname "$_mp/$OPT_LOADER")"
+			run cp /boot/loader.efi "$_mp/$OPT_LOADER"
+			_done=yes
+			LOADER_WRITTEN=yes
+		fi
+	fi
 	if [ "$_done" = no ]; then
 		echo "WARNING: no EFI loader found under $_mp/EFI" >&2
 		if [ -n "$BOOTEFI" ] && ask "Create $_mp/EFI/BOOT/$BOOTEFI?"; then
@@ -541,6 +743,81 @@ update_loader() {
 			LOADER_WRITTEN=yes
 		fi
 	fi
+}
+
+# Loader files a boot partition may hold ($1 = mountpoint), one per line
+loader_files() {
+	printf '%s\n' "$1/EFI/BOOT/$BOOTEFI" "$1/EFI/freebsd/loader.efi" \
+	    ${OPT_LOADER:+"$1/$OPT_LOADER"}
+}
+
+# Volume label of the FAT on /dev/$1, empty when it has none
+fat_label() { fstyp -l "/dev/$1" 2>/dev/null | awk '{ print $2 }'; }
+
+# True if /dev/$1 needs the new loader although the primary did not:
+# - it holds a loader hashing as /boot/loader.efi did at start, or as
+#   a .old the primary kept from an earlier update -- what a run
+#   leaves when it stops after updating the primary and before the
+#   others;
+# - a loader file there is empty (a copy that ran out of space);
+# - it carries the primary's volume label ($2), so is a replica of it
+#   (a mirrored root keeps one per disk), and lacks a loader file the
+#   primary has, or holds one differing from the new loader.
+# A partition with another label and an unknown loader may belong to
+# another OS: left alone.  One that cannot be mounted to look counts
+# as stale: the user then decides.  Each reason is said.
+holds_stale_loader() {
+	local _tmp _f _sha _newsha _known _rc=1 _replica=no
+	[ -n "$2" ] && [ "$(fat_label "$1")" = "$2" ] && _replica=yes
+	_newsha=$(sha256 -q /boot/loader.efi)
+	_known=$OLDLOADER_SHA
+	while IFS= read -r _f; do
+		[ -f "$_f.old" ] && _known="$_known $(sha256 -q "$_f.old")"
+	done <<-EOF
+	$(loader_files "$BOOTFS")
+	EOF
+	_tmp=$(mktemp -d) || return 0
+	if mount_msdosfs -o ro "/dev/$1" "$_tmp" 2>/dev/null; then
+		TMPMNT=$_tmp
+		while IFS= read -r _f; do
+			if [ ! -f "$_f" ]; then
+				# the primary's path for the same file
+				[ "$_replica" = yes ] \
+				    && [ -f "$BOOTFS${_f#"$_tmp"}" ] || continue
+				echo "  $1 (replica of the primary) lacks" \
+				     "${_f#"$_tmp"/}" >&2
+				_rc=0
+				continue
+			fi
+			if [ ! -s "$_f" ]; then
+				echo "  $1: ${_f#"$_tmp"/} is EMPTY" >&2
+				_rc=0
+				continue
+			fi
+			_sha=$(sha256 -q "$_f")
+			[ "$_sha" = "$_newsha" ] && continue
+			case " $_known " in
+			*" $_sha "*)
+				echo "  $1: ${_f#"$_tmp"/} is a previous" \
+				     "FreeBSD loader" >&2
+				_rc=0 ;;
+			*)	if [ "$_replica" = yes ]; then
+					echo "  $1 (replica of the primary):" \
+					     "${_f#"$_tmp"/} differs from" \
+					     "the new loader" >&2
+					_rc=0
+				fi ;;
+			esac
+		done <<-EOF
+		$(loader_files "$_tmp")
+		EOF
+		umount "$_tmp" && TMPMNT=
+	else
+		echo "  cannot mount /dev/$1 read-only to check its loader" >&2
+		_rc=0
+	fi
+	rmdir "$_tmp"
+	return $_rc
 }
 
 # List efi/fat partitions other than the primary boot device
@@ -553,9 +830,14 @@ other_boot_parts() {
 # Offer to sync secondary boot partitions: skip / copy loader / dd clone
 handle_other_boot_parts() {
 	local _pri _prisize _found _p _size _dd_ok _hint _choices _keys _act
-	local _tmp _dd_done
+	local _tmp _dd_done _prilabel _priwritten
+	# taken before the loop: a loader copied onto a secondary sets
+	# LOADER_WRITTEN too, and must not open the filter below for the
+	# partitions after it
+	_priwritten=$LOADER_WRITTEN
 	_pri=$(bootfs_device)
 	[ -n "$_pri" ] || return 0
+	_prilabel=$(fat_label "$_pri")
 	_prisize=$(diskinfo "/dev/$_pri" 2>/dev/null | awk '{ print $3 }')
 
 	say "Scanning other disks for efi/fat boot partitions (primary: $_pri)"
@@ -564,6 +846,13 @@ handle_other_boot_parts() {
 
 	# fd 3 carries the list: the prompts in the loop read stdin
 	while read -r _p <&3; do
+		# a primary left as it was has nothing new to spread: only a
+		# partition an earlier run left behind is worth offering
+		if [ "$_priwritten" = no ] \
+		   && ! holds_stale_loader "$_p" "$_prilabel"; then
+			say "$_p needs no new loader -- left alone"
+			continue
+		fi
 		_size=$(diskinfo "/dev/$_p" 2>/dev/null | awk '{ print $3 }')
 		# dd cloning is only proposed between same-size partitions
 		if [ -n "$_size" ] && [ "$_size" = "$_prisize" ]; then
@@ -601,10 +890,12 @@ handle_other_boot_parts() {
 				# rw mount is stale or flagged dirty
 				say "Remounting $BOOTFS read-only for a clean clone"
 				run mount -u -o ro "$BOOTFS"
+				BOOTFS_RO=yes
 				say "Cloning /dev/$_pri onto /dev/$_p with dd"
 				_dd_done=yes
 				dd if="/dev/$_pri" of="/dev/$_p" bs=1m || _dd_done=no
 				run mount -u -o rw "$BOOTFS"
+				BOOTFS_RO=no
 				[ "$_dd_done" = yes ] || die "dd onto /dev/$_p failed"
 			fi
 			;;
@@ -612,9 +903,10 @@ handle_other_boot_parts() {
 			say "Temporarily mounting /dev/$_p to copy the loader"
 			_tmp=$(mktemp -d) || die "mktemp failed"
 			if mount_msdosfs "/dev/$_p" "$_tmp"; then
+				TMPMNT=$_tmp
 				update_loader "$_tmp"
 				say "Unmounting /dev/$_p"
-				umount "$_tmp"
+				umount "$_tmp" && TMPMNT=
 			else
 				echo "  cannot mount /dev/$_p -- skipped" >&2
 			fi
@@ -627,17 +919,144 @@ handle_other_boot_parts() {
 	EOF
 }
 
+# Raspberry Pi boot files on the FAT ($1 = mountpoint holding a
+# config.txt) come from packages, not from world: rpi-firmware
+# (start*.elf, fixup*.dat, the board .dtb, overlays) and u-boot-rpi*
+# (the kernel= of config.txt).  A package upgrade does not copy them
+# there, nor does this script: a firmware or U-Boot swap can leave the
+# board unbootable, and no boot environment covers the FAT.  Reported
+# only; config*.txt are the user's own.
+firmware_report() {
+	local _mp="$1" _fw=/usr/local/share/rpi-firmware _f _rel _n=0
+	local _diff="" _kern _ub _pkg _match="" _seen=no
+	if [ -d "$_fw" ]; then
+		while IFS= read -r _f; do
+			_rel=${_f#"$_fw"/}
+			case "$_rel" in config*.txt) continue ;; esac
+			[ -f "$_mp/$_rel" ] || continue
+			cmp -s "$_f" "$_mp/$_rel" && continue
+			_n=$((_n + 1))
+			_diff="$_diff
+$_rel"
+		done <<-EOF
+		$(find "$_fw" -type f | sort)
+		EOF
+		_pkg=$(pkg query '%n-%v' rpi-firmware 2>/dev/null)
+		if [ "$_n" -eq 0 ]; then
+			echo "Firmware       : the files on $_mp match" \
+			     "${_pkg:-$_fw}"
+		else
+			echo "Firmware       : $_n file(s) on $_mp differ from" \
+			     "${_pkg:-$_fw}:"
+			printf "%s\n" "${_diff#?}" | sed -n "1,12s/^/    /p"
+			[ "$_n" -gt 12 ] && echo "    ..."
+		fi
+	else
+		echo "Firmware       : no $_fw (rpi-firmware not installed):" \
+		     "not compared"
+	fi
+	# the last kernel= wins: config.txt sections apply in order
+	_kern=$(sed -n 's/^kernel=\([^[:space:]#]*\).*/\1/p' \
+	        "$_mp/config.txt" | tr -d '\r' | tail -n 1)
+	if [ -z "$_kern" ] || [ ! -f "$_mp/$_kern" ]; then
+		echo "U-Boot         : no kernel= file on $_mp: not compared"
+		return 0
+	fi
+	for _ub in /usr/local/share/u-boot/u-boot-rpi*/u-boot.bin; do
+		[ -f "$_ub" ] || continue
+		_pkg=$(basename "$(dirname "$_ub")")
+		_pkg=$(pkg query '%n-%v' "$_pkg" 2>/dev/null || echo "$_pkg")
+		if cmp -s "$_ub" "$_mp/$_kern"; then
+			_match=$_pkg
+			break
+		fi
+		_seen=yes
+	done
+	if [ -n "$_match" ]; then
+		echo "U-Boot         : $_mp/$_kern is $_match"
+	elif [ "$_seen" = yes ]; then
+		echo "U-Boot         : $_mp/$_kern matches no installed" \
+		     "u-boot-rpi* package"
+	else
+		echo "U-Boot         : no u-boot-rpi* package installed:" \
+		     "$_mp/$_kern not compared"
+	fi
+	[ "$_n" -gt 0 ] || [ -z "$_match" ] || return 0
+	echo "  (from the packages under /usr/local/share; copying them"
+	echo "   onto $_mp is left to you, config.txt kept)"
+}
+
 # ----------------------------------------------------------------- preflight
 
 cd "$SRCDIR" || die "cannot cd $SRCDIR"
 
 # safe.directory: git refuses a tree owned by another user than the
-# one running it, and the tree is read, never written, here
+# one running it; srcgit only reads, src_sync below writes
 srcgit() { git -c safe.directory="$SRCDIR" -C "$SRCDIR" "$@"; }
 have_git() {
 	command -v git >/dev/null 2>&1 \
 	    && srcgit rev-parse --git-dir >/dev/null 2>&1
 }
+
+# git as the owner of the tree's .git, so fetched objects and merged
+# files stay theirs and the fetch uses their credentials.  The su
+# line holds plain words only, read alike by sh and csh.
+srcgit_owner() {
+	local _owner
+	_owner=$(stat -f '%Su' "$(srcgit rev-parse --absolute-git-dir)") \
+	    || return 1
+	if [ "$_owner" = root ]; then
+		srcgit "$@"
+	else
+		su "$_owner" -c "git -C $SRCDIR $*"
+	fi
+}
+
+# Bring the branch up to its upstream before building: fetch, then
+# offer the merge when the upstream is ahead.  Not with -N: the tree
+# must stay the one the build was made from.
+src_sync() {
+	local _branch _up _counts _ahead _behind
+	have_git || { say "$SRCDIR is not a git checkout: no fetch"; return 0; }
+	_branch=$(srcgit symbolic-ref --short -q HEAD) \
+	    || { say "$SRCDIR is on a detached HEAD: no fetch"; return 0; }
+	_up=$(srcgit rev-parse --abbrev-ref '@{upstream}' 2>/dev/null) \
+	    || { say "Branch $_branch has no upstream: no fetch"; return 0; }
+	# the name goes on the su line: nothing a shell would expand
+	case "$_up" in
+	*[!A-Za-z0-9._/-]*) die "upstream $_up: a name su cannot pass" ;;
+	esac
+	log "Source update ($_branch from $_up)"
+	if ! srcgit_owner fetch; then
+		echo "WARNING: the fetch failed; $_up is as last fetched." >&2
+		ask "Go on with $SRCDIR as it is?" || exit 0
+	fi
+	_counts=$(srcgit rev-list --left-right --count 'HEAD...@{upstream}') \
+	    || die "cannot compare $_branch with $_up"
+	_ahead=${_counts%%[!0-9]*}
+	_behind=${_counts##*[!0-9]}
+	if [ "$_behind" -eq 0 ]; then
+		say "$_branch is at the tip of $_up"
+		return 0
+	fi
+	echo "$_branch is $_behind commit(s) behind $_up:"
+	srcgit log --oneline --no-decorate -n 20 'HEAD..@{upstream}' \
+	    | sed 's/^/    /'
+	[ "$_behind" -gt 20 ] && echo "    ..."
+	if [ "$_ahead" -eq 0 ]; then
+		ask "Fast-forward $_branch to $_up?" || return 0
+		srcgit_owner merge --ff-only "$_up" \
+		    || die "the fast-forward failed (local changes in the way?)"
+	else
+		echo "$_branch also has $_ahead local commit(s): a merge commit" \
+		     "will be made." >&2
+		ask "Merge $_up into $_branch?" || return 0
+		srcgit_owner merge --no-edit "$_up" \
+		    || die "the merge failed: resolve it in $SRCDIR" \
+		           "(or git merge --abort), then run again"
+	fi
+}
+[ "$SKIP_BUILD" = yes ] || src_sync
 
 log "Preflight"
 echo "Running system : $(uname -sr) ($(uname -m))"
@@ -648,9 +1067,10 @@ echo "Latest UPDATING entry:"
 awk '/^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]:/ { if (seen++) exit } seen' \
     UPDATING | sed 's/^/    /'
 echo
-case "$BUILD_ONLY$SKIP_BUILD" in
-yesno)	echo "Mode           : build only (-b)" ;;
-noyes)	echo "Mode           : install only (-N)" ;;
+case "$BUILD_ONLY$SKIP_BUILD$RESUME_ETC" in
+yesnono) echo "Mode           : build only (-b)" ;;
+noyesno) echo "Mode           : install only (-N)" ;;
+noyesyes) echo "Mode           : resume after installworld (-E)" ;;
 *)	echo "Mode           : build and install" ;;
 esac
 echo "Make jobs      : -j$NJOBS"
@@ -670,7 +1090,8 @@ fi
 if [ -n "$BOOTFS" ]; then
 	echo "Boot partition : $BOOTFS"
 elif [ -n "$ESP_DEV" ]; then
-	echo "Boot partition : none in /etc/fstab; ESP on the root disk: $ESP_DEV"
+	echo "Boot partition : none in /etc/fstab; on the root disk:" \
+	     "$ESP_DEV (for $ESP_MP)"
 else
 	echo "Boot partition : NONE DETECTED"
 fi
@@ -696,6 +1117,40 @@ if ! in_multiplexer; then
 	echo "WARNING: not running inside tmux/screen;" >&2
 	echo "         a dropped connection will kill the build." >&2
 	ask "Continue anyway?" || exit 0
+fi
+
+# etcupdate leaves a conflict in its work area and still exits 0, and
+# then refuses every later update (-p and -B alike) until it is
+# resolved; status lists one per "  C file" line
+ETCDB=/var/db/etcupdate
+etc_conflicts() { etcupdate status 2>/dev/null | grep -q '^  C '; }
+
+# Resolve what etcupdate left in conflict; false while some remains.
+# A conflict from etcupdate -p is resolved with resolve -p, against
+# the tree -p made: the plain resolve's "theirs" would be the files of
+# the last full update.  The tree written last tells which ran last.
+etc_resolve() {
+	local _p=
+	etc_conflicts || return 0
+	[ "$ETCDB/preworld" -nt "$ETCDB/current" ] && _p=-p
+	echo "etcupdate left files in conflict:" >&2
+	etcupdate status | grep '^  C ' >&2
+	say "Starting etcupdate resolve${_p:+ $_p}"
+	etcupdate resolve ${_p:+"$_p"}
+	if etc_conflicts; then
+		echo "WARNING: conflicts remain (postponed):" >&2
+		etcupdate status | grep '^  C ' >&2
+		return 1
+	fi
+	say "etcupdate conflicts resolved"
+}
+
+# Leftovers from an earlier run would stop etcupdate -p, after the
+# build and the kernel install: they are settled before either
+if [ "$BUILD_ONLY" = no ] && etc_conflicts; then
+	log "etcupdate conflicts from an earlier run"
+	etc_resolve || die "etcupdate would refuse to merge /etc; resolve" \
+	                   "them (etcupdate resolve), then run again"
 fi
 
 OBJTOP=$(make -V OBJTOP) || die "cannot ask make for OBJTOP"
@@ -819,19 +1274,28 @@ else
 	ask "Proceed with the upgrade?" || exit 0
 
 	if [ -z "$BOOTFS" ] && [ -n "$ESP_DEV" ]; then
-		echo "No /boot/efi in /etc/fstab, but $ESP_DEV on the root disk" >&2
-		echo "is an EFI system partition: without it the new loader" >&2
-		echo "does not reach the ESP." >&2
-		if ask "Mount /dev/$ESP_DEV on /boot/efi for this run?"; then
-			BOOTFS=/boot/efi
+		echo "No $ESP_MP in /etc/fstab, but $ESP_DEV on the root disk" >&2
+		echo "is a boot partition: without it the new loader does not" >&2
+		echo "reach it." >&2
+		if ask "Mount /dev/$ESP_DEV on $ESP_MP for this run?"; then
+			BOOTFS=$ESP_MP
 			BOOTFS_DEV=$ESP_DEV
 		fi
 	fi
 
+	[ -z "$OPT_LOADER" ] || [ -n "$BOOTFS" ] \
+	    || die "-e $OPT_LOADER: no boot partition to update it on"
+
 	# Mount the boot FAT now, while the running kernel still has its
-	# modules.
+	# modules.  With -E the kernel is installed already: its modules
+	# no longer match, so only a mount needing no kldload is tried.
 	say "Securing the boot partition mount before anything else"
-	ensure_bootfs
+	if [ "$RESUME_ETC" = no ]; then
+		ensure_bootfs
+	elif [ -n "$BOOTFS" ]; then
+		check_bootfs || ask "Go on without the EFI loader update?" \
+		    || exit 0
+	fi
 fi
 
 # --------------------------------------------------------------------- build
@@ -862,7 +1326,7 @@ else
 fi
 
 if [ "$BUILD_ONLY" = yes ]; then
-	_install="$0 -N"
+	_install="$SELF -N"
 	[ -n "$OPT_SRCCONF" ] && _install="$_install -s $SRCCONF"
 	[ -n "$OPT_MAKECONF" ] && _install="$_install -m $__MAKE_CONF"
 	log "Done (build only)"
@@ -875,10 +1339,19 @@ fi
 
 KERNEL_INSTALLED=no
 WORLD_INSTALLED=no
+DO_WORLD=no
+
+if [ "$RESUME_ETC" = yes ]; then
+	log "Resuming after installworld (-E)"
+	say "The kernel and world of this build were installed by an"
+	say "earlier run: no boot environment, no install step"
+fi
 
 # The rollback point is offered before the install questions: it must
 # hold the system as no install step has touched it yet.
-if command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
+if [ "$RESUME_ETC" = yes ]; then
+	:
+elif command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
 	log "Boot environment"
 	_be="$(uname -r)-pre-upgrade-$(date +%Y%m%d)"
 	if bectl list -H 2>/dev/null \
@@ -894,42 +1367,50 @@ if command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
 	fi
 fi
 
-log "Kernel installation"
-if ask "Install the new kernel?"; then
-	say "Last check of the boot partition BEFORE replacing the kernel:"
-	say "after installkernel the new msdosfs.ko may not load anymore"
-	ensure_bootfs
-	say "Installing the new kernel (old one kept as /boot/kernel.old)"
-	run make installkernel
-	KERNEL_INSTALLED=yes
-else
-	say "Kernel installation skipped"
-fi
+if [ "$RESUME_ETC" = no ]; then
+	log "Kernel installation"
+	if ask "Install the new kernel?"; then
+		say "Last check of the boot partition BEFORE replacing the"
+		say "kernel: after installkernel the new msdosfs.ko may not"
+		say "load anymore"
+		ensure_bootfs
+		say "Installing the new kernel (old one kept as" \
+		    "/boot/kernel.old)"
+		run make installkernel
+		KERNEL_INSTALLED=yes
+	else
+		say "Kernel installation skipped"
+	fi
 
-log "World installation"
-DO_WORLD=no
-if ask "Install world (with etcupdate)?"; then
-	DO_WORLD=yes
-	if [ "$KERNEL_INSTALLED" = no ]; then
-		echo "WARNING: the new kernel was NOT installed; a world newer" >&2
-		echo "         than the running kernel may not work (UPDATING:" >&2
-		echo "         always install the kernel first)." >&2
-		ask "Install world anyway?" || DO_WORLD=no
+	log "World installation"
+	if ask "Install world (with etcupdate)?"; then
+		DO_WORLD=yes
+		if [ "$KERNEL_INSTALLED" = no ]; then
+			echo "WARNING: the new kernel was NOT installed; a world" >&2
+			echo "         newer than the running kernel may not work" >&2
+			echo "         (UPDATING: always install the kernel first)." >&2
+			ask "Install world anyway?" || DO_WORLD=no
+		fi
 	fi
 fi
 if [ "$DO_WORLD" = yes ]; then
 	say "Pre-installworld pass: updating files installworld depends on"
 	say "(new users/groups in /etc/passwd, /etc/group, ...)"
 	run etcupdate -p
+	# installworld installs files owned by the users and groups -p
+	# adds: a conflict left there must not reach it
+	etc_resolve || die "etcupdate -p left conflicts; installworld" \
+	    "needs them merged: etcupdate resolve -p, then run again" \
+	    "with -N (and no to the kernel if it was installed)"
 	say "Installing the new userland over the running system"
 	run make installworld
+fi
+if [ "$DO_WORLD" = yes ] || [ "$RESUME_ETC" = yes ]; then
 	say "Merging the remaining /etc changes from the source tree"
 	run etcupdate -B
-	if etcupdate status 2>/dev/null | grep -q .; then
-		echo "etcupdate reports unresolved files -- starting resolver" >&2
-		etcupdate resolve
-	else
-		say "No etcupdate conflicts to resolve"
+	if ! etc_resolve; then
+		echo "WARNING: they stop the next etcupdate: resolve them" >&2
+		echo "         (etcupdate resolve) before the next upgrade" >&2
 	fi
 	WORLD_INSTALLED=yes
 
@@ -950,14 +1431,7 @@ if [ "$WORLD_INSTALLED" = yes ] && [ -n "$BOOTFS" ]; then
 	if ask "Copy new /boot/loader.efi to $BOOTFS?" && check_bootfs; then
 		LOADER_WRITTEN=no
 		update_loader "$BOOTFS"
-		# a primary left as it was (identical, or not ours and
-		# declined) has no new loader to spread to the others
-		if [ "$LOADER_WRITTEN" = yes ]; then
-			handle_other_boot_parts
-		else
-			say "No loader written to $BOOTFS:" \
-			    "other boot partitions left alone"
-		fi
+		handle_other_boot_parts
 	else
 		say "EFI loader update skipped"
 	fi
@@ -965,6 +1439,11 @@ elif [ "$KERNEL_INSTALLED" = yes ] && [ -n "$BOOTFS" ]; then
 	log "EFI loader update"
 	say "World was not installed: /boot/loader.efi is unchanged,"
 	say "nothing to update on the boot partition"
+fi
+
+if [ -n "$BOOTFS" ] && bootfs_mounted && [ -f "$BOOTFS/config.txt" ]; then
+	log "Raspberry Pi boot files (report only)"
+	firmware_report "$BOOTFS"
 fi
 
 # ------------------------------------------------------------------- epilogue
@@ -980,7 +1459,7 @@ if [ "$KERNEL_INSTALLED" = yes ] || [ "$WORLD_INSTALLED" = yes ]; then
 	     (may require rebuilding/reinstalling old 3rd-party packages first)
 	EOF
 else
-	_resume="$0 -N"
+	_resume="$SELF -N"
 	[ -n "$OPT_SRCCONF" ] && _resume="$_resume -s $SRCCONF"
 	[ -n "$OPT_MAKECONF" ] && _resume="$_resume -m $__MAKE_CONF"
 	echo "Nothing was installed; /usr/obj is ready for a later '$_resume' run."
