@@ -336,7 +336,9 @@ and run it there inside a
 .Xr tmux 1
 session named
 .Ql upgrade-src ,
-so that a dropped connection does not end the build.
+so that a dropped connection does not end the build;
+that session passes its title out, so that the terminal's title still
+names the step the run is at.
 As a
 .Ar user
 other than root, the copy restarts itself through

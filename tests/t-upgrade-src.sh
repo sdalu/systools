@@ -171,6 +171,8 @@ check_eq "$(tr '\n' ' ' < "$SCP_ARGV")" \
 last=$(tail -n 1 "$SSH_LOG")
 check_in "$last" "-t admin@host sh -c" "-r: runs through sh, root's shell may be csh"
 check_in "$last" "tmux new-session -s upgrade-src" "-r: in tmux"
+check_in "$last" "\; set-option set-titles on \; set-option set-titles-string '\\''#T'\\''" \
+    "-r: the tmux session passes the step's title out"
 check_in "$last" "-M -C -s" "-r: -M and -C passed on"
 check_in "$last" "/etc/src-pi.conf" "-r: -s passed on"
 check_not_in "$last" " -r " "-r: not passed on"

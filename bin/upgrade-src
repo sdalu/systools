@@ -482,11 +482,14 @@ if [ -n "$REMOTE" ]; then
 	_rcmd="sh -c $(shquote "$_rcmd")"
 	echo "Copying this script to $_rhost:$_rscript" >&2
 	scp -q "$0" "$_rhost:$_rscript.new" || die "cannot copy to $_rhost"
-	# one line: csh cannot quote a newline
+	# one line: csh cannot quote a newline.  The run's tmux session passes
+	# its pane's title, the run's step, out to the terminal ssh runs in:
+	# tmux keeps a title for itself unless set-titles is on.
 	_remote="command -v tmux >/dev/null \
 	    || { echo 'ERROR: tmux is not installed on $REMOTE' >&2; exit 1; }; \
 	    mv -f $_rscript.new $_rscript \
-	    && exec tmux new-session -s upgrade-src $(shquote "$_rcmd")"
+	    && exec tmux new-session -s upgrade-src $(shquote "$_rcmd") \
+	    \; set-option set-titles on \; set-option set-titles-string '#T'"
 	remote_ssh -t "$_rhost" "sh -c $(shquote "$_remote")"
 fi
 
