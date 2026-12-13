@@ -52,6 +52,7 @@ PLIST_FILES=	bin/claude-session \
 		bin/shrink-pdf \
 		bin/term-title \
 		bin/transcribe \
+		bin/upgrade-src \
 		bin/vocalise \
 		bin/vorbis-edit \
 		bin/vpn-status \
@@ -75,6 +76,7 @@ PLIST_FILES=	bin/claude-session \
 		share/man/man1/shrink-pdf.1.gz \
 		share/man/man1/term-title.1.gz \
 		share/man/man1/transcribe.1.gz \
+		share/man/man1/upgrade-src.1.gz \
 		share/man/man1/vocalise.1.gz \
 		share/man/man1/vorbis-edit.1.gz \
 		share/man/man1/vpn-status.1.gz \

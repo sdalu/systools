@@ -1,7 +1,8 @@
 # systools
 
 Small system tools, written in POSIX sh, that behave the same on FreeBSD
-and on Linux -- all but two, `caldav` and `carddav`, which are Ruby. They
+and on Linux -- all but three: `caldav` and `carddav`, which are Ruby,
+and `upgrade-src`, which upgrades FreeBSD and runs only there. They
 run from `bin/` as they are, from a symlink, or installed under a prefix;
 there is nothing to build.
 
@@ -28,6 +29,7 @@ there is nothing to build.
 | `shrink-pdf` | make a PDF smaller by recompressing it with Ghostscript; the original is passed through when the result is not smaller | `gs` |
 | `term-title` | set the terminal's window title or icon name (the window name under screen and tmux), or run a command under its own title and restore the old one | a terminal that speaks xterm's title sequences, or screen or tmux |
 | `transcribe` | transcribe audio with Whisper on OVHcloud AI Endpoints, announcing the duration and cost first | `curl`; `ffmpeg` and `ffprobe` to resample and measure, when present |
+| `upgrade-src` | upgrade FreeBSD from `/usr/src`: build, then install the kernel, the world, `/etc` and the EFI loaders, each install step asked; to the newest release of the branch or the next major, on another host in tmux, into a boot environment booted once, behind a pool checkpoint | FreeBSD only, its base system; `git` for `-p`, `-R` and `-M`; a ZFS root for `-B` (boot environments) and `-C` (a checkpoint); `tmux` on the host for `-r` |
 | `vocalise` | speak text: OVHcloud's Riva voices, or piper and espeak-ng locally, to a file or to the speakers | `curl` for Riva; `piper` or `espeak-ng` offline; `ffmpeg` (or `lame`, `oggenc`, `opusenc`, `flac`) for anything but WAV |
 | `vorbis-edit` | edit the comments of an Ogg Vorbis file in `$VISUAL`, written back only when changed | `vorbiscomment` (vorbis-tools) |
 | `vpn-status` | list the VPN tunnels that are up, one word each, marking a WireGuard tunnel that no longer answers; `-p` for polybar | `ifconfig` (FreeBSD) or sysfs (Linux), `wg` for WireGuard |
@@ -93,6 +95,7 @@ tests` runs every tool against stand-ins in `tests/fake/` for `zfs`,
 `ffprobe`, `espeak-ng`, `piper`, `picom`, `pgrep`, `pkill`, `glxinfo`,
 `maim`, `xdotool`, `xclip`, `notify-send`, `rofi`, `vorbiscomment`,
 `iw`, `wpa_cli`, OpenWrt's `uci`, `ubus`, `jsonfilter` and `wifi`, `claude`, `tmux`, `term-title`,
+`scp`, `su`, `id`,
 `uname` and the priority tools, an editor (`edit-tags`), a sysfs tree
 for Linux, and a CalDAV and CardDAV server on 127.0.0.1 for `caldav` and
 `carddav` (`tests/dav-server.rb`), so it touches no pool, no network, no
@@ -171,3 +174,9 @@ line per check.
   `rofi`, `xclip`, `notify-send` or `wpa_cli`, the cases of
   `do-screenshot` and `where-am-i` without them skip themselves. Nothing
   has been run under BusyBox.
+- `upgrade-src` is tested only up to its hand-off to `su`: the option
+  checks, the `-l` guard, the arguments reaching root intact, and the
+  command `-r` sends. What root does after -- the build, the installs,
+  `etcupdate`, the loaders, the boot environment, `efibootmgr` and the
+  checkpoint -- changes the system it runs on, and has been checked by
+  hand against stand-ins outside the suite, not by `make tests`.

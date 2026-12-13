@@ -534,3 +534,24 @@ three: the rake task that started the server now detaches from the bundle
 itself, and the MCP entries started through Bundler are meant to name
 their own lock file. A `claude` started without this tool is covered
 only by those two.
+
+
+## upgrade-src: FreeBSD only, and tested up to su
+
+`upgrade-src` came over from a home directory, its history with it, and
+is the one sh tool that runs on FreeBSD alone: upgrading the base system
+from source is a FreeBSD procedure (`buildworld`, `etcupdate`, `bectl`,
+the EFI loader), with no Linux branch to give it. It joins rather than
+staying a loose script so that it gets what the others have -- a page
+held to its options, a suite, the port -- and keeps the same exit
+statuses.
+
+The suite stops at the hand-off to `su`. Every step after it runs as
+root and changes the system the suite runs on -- a kernel, the world,
+`/etc`, the boot partition, a pool checkpoint -- so standing in for all
+of them would test the stand-ins more than the script. What runs before
+it is tested whole: every option combination refused, the `-l` guard,
+the arguments reaching root intact through the environment (root's
+shell may be csh, where a `!` is a history event), and the command `-r`
+sends. `id` is a stand-in answering a non-root uid, so no test can get
+past `su`, whoever runs the suite.

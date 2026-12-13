@@ -1,6 +1,13 @@
 #!/bin/sh
 # ssh: records its arguments in $SSH_ARGV, one per line, swallows the
 # remote script on stdin and prints the records in $SSH_OUTPUT (a file).
+# Each call is also appended to $SSH_LOG, one line, when it is set; a
+# call whose arguments match the glob $SSH_EXIT_IF exits $SSH_EXIT.
 printf '%s\n' "$@" > "$SSH_ARGV"
+[ -z "${SSH_LOG-}" ] || printf '%s\n' "$*" >> "$SSH_LOG"
 cat > /dev/null
 [ -z "${SSH_OUTPUT-}" ] || cat -- "$SSH_OUTPUT"
+# shellcheck disable=SC2254  # SSH_EXIT_IF is a pattern on purpose
+case "$*" in
+${SSH_EXIT_IF:-//never//}) exit "${SSH_EXIT:-1}" ;;
+esac

@@ -1,0 +1,444 @@
+.Dd December 13, 2026
+.Dt UPGRADE-SRC 1
+.Os
+.Sh NAME
+.Nm upgrade-src
+.Nd upgrade FreeBSD from /usr/src
+.Sh SYNOPSIS
+.Nm
+.Op Fl Cdp
+.Op Fl b | Fl N | Fl E
+.Op Fl R | Fl M
+.Op Fl B Ar name Op Fl F
+.Op Fl e Ar loader
+.Op Fl j Ar njobs
+.Op Fl l Ar file
+.Op Fl m Ar make.conf
+.Op Fl r Oo Ar user Ns @ Oc Ns Ar host
+.Op Fl s Ar src.conf
+.Nm
+.Fl K
+.Op Fl dF
+.Op Fl e Ar loader
+.Op Fl l Ar file
+.Op Fl r Oo Ar user Ns @ Oc Ns Ar host
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+rebuilds and installs the world and the kernel from
+.Pa /usr/src ,
+following the sequence of the
+.Sq COMMON ITEMS
+section of
+.Pa /usr/src/UPDATING
+in a single pass, with one reboot at the end.
+The builds run unattended; every install step asks first.
+It is meant for upgrades within a branch and from one release to the
+next; a new major release
+.Pq Fl M
+takes two runs, with a reboot between them.
+It runs on
+.Fx
+only.
+.Pp
+A run goes through these steps:
+.Bl -tag -width "installworld"
+.It preflight
+With
+.Fl R
+or
+.Fl M ,
+switch
+.Pa /usr/src
+to the newest release branch; fetch it, and offer to merge when it is
+behind
+.Pf ( Fl p
+merges unasked); print the source revision and the latest
+.Pa UPDATING
+entry; resolve
+.Xr etcupdate 8
+conflicts left by an earlier run; mount the boot partition, loading
+.Xr msdosfs 4
+while the modules on disk still match the running kernel.
+.It build
+.Ql make -j Ns Ar njobs Cm buildworld ,
+then
+.Cm buildkernel .
+.It boot environment
+On a ZFS root with boot environments, offer one of the day as a
+rollback point, before any install question.
+.It installkernel
+The old kernel goes to
+.Pa /boot/kernel.old .
+.It installworld
+.Ql etcupdate -p ,
+.Cm installworld ,
+.Ql etcupdate -B ,
+each followed by the resolution of its conflicts; then
+.Cm delete-old ,
+asked.
+.It EFI loader
+Update the loader files of the boot partition, then offer the other
+EFI and FAT partitions.
+.El
+.Pp
+Then reboot, check the system, and run
+.Ql make delete-old-libs .
+.Pp
+The build and the install can run on different machines that share
+.Pa /usr/src
+and
+.Pa /usr/obj
+at the same paths:
+.Fl b
+on the build host stops after the build and touches nothing of its
+system;
+.Fl N
+on each target installs from that build.
+A build records what it was made from beside the object tree, in
+.Pa <OBJTOP>.upgrade-src-stamp :
+the source commit, a hash of its local changes and untracked files,
+the
+.Pa src.conf
+and
+.Pa make.conf
+in effect, and
+.Ev KERNCONF .
+A build during which they change stops before it finishes, and a
+.Fl N
+run stops when any of them differs from what was built.
+.Ss The EFI loader
+Each loader file of the boot partition
+.Pf ( Pa EFI/BOOT/boot Ns Ar arch Ns Pa .efi ,
+.Pa EFI/freebsd/loader.efi ,
+and the one
+.Fl e
+names) is compared, by SHA-256, with the loader
+.Cm installworld
+installs and with the one it replaced.
+The same as the new one, it is left alone; the same as the old one, it
+is replaced, the old one kept as
+.Pa .old ;
+anything else is described, with whether it is a
+.Fx
+loader, and replaced only when asked.
+Where no loader file exists, the script offers to create
+.Pa EFI/BOOT/boot Ns Ar arch Ns Pa .efi .
+.Pp
+The other EFI and FAT partitions found by
+.Xr gpart 8
+are then offered one by one, to skip, to receive the loader, or, when
+of the same size, to be cloned whole with
+.Xr dd 1 ;
+a mounted target is refused.
+When no loader was written on the boot partition, only the partitions
+that still need one are offered.
+On a Raspberry Pi, the firmware and U-Boot files of the boot partition
+are compared with the installed packages and the differences reported,
+never copied.
+.Ss Boot environments
+With
+.Fl B ,
+nothing of the running system is replaced: the kernel and the world
+are installed into a new clone of the running boot environment, which
+is booted once.
+A reboot that fails, and any later one, comes back to the previous
+boot environment.
+Once booted into the new one and found good,
+.Fl K
+keeps it.
+.Pp
+The new boot environment's loader is written beside the default ones,
+as
+.Pa EFI/freebsd/loader- Ns Ar name Ns Pa .efi ,
+so that it can be picked from the firmware's boot menu.
+.Xr efibootmgr 8
+runs only with
+.Fl F ,
+since writing EFI variables has made some machines unbootable.
+.Ss Pool checkpoint
+With
+.Fl C ,
+the root pool is checkpointed just before the first install step
+(with
+.Fl B ,
+before the boot environment is made).
+The
+.Sq Rewind ZFS Checkpoint
+entry of the boot menu then takes the whole pool back to it, losing
+everything written since,
+.Pa /home
+included.
+While the pool holds a checkpoint,
+.Ql zpool remove ,
+.Ql attach ,
+.Ql detach
+and
+.Ql split
+are refused on it.
+A pool holds a single checkpoint, so a run that finds one stops before
+building.
+.Sh OPTIONS
+.Bl -tag -width "-r [user@]host"
+.It Fl B Ar name
+Install into a new boot environment called
+.Ar name ,
+or, with
+.Ql auto ,
+one named after the release and the date, booted once:
+.Ql bectl activate -t .
+.Ar name
+is made of letters, digits,
+.Ql \&. ,
+.Ql _
+and
+.Ql - .
+Not with
+.Fl b ,
+.Fl E
+or
+.Fl e .
+.It Fl b
+Build only:
+.Cm buildworld
+and
+.Cm buildkernel ,
+then stop; the boot partition is not mounted and nothing is installed.
+.It Fl C
+Checkpoint the root pool before installing, and stop before building
+when it has a checkpoint already.
+Not with
+.Fl b ,
+.Fl E
+or
+.Fl K .
+.It Fl d
+Trace every command the script runs
+.Pq Ql set -x .
+.It Fl E
+Resume a run that stopped in or after the merge of
+.Pa /etc :
+install nothing, and go on from
+.Ql etcupdate -B
+(its conflicts,
+.Cm delete-old ,
+the EFI loader).
+.Pa /usr/obj
+is checked as with
+.Fl N .
+No boot environment is offered: the system is half upgraded.
+.It Fl e Ar loader
+Also update this loader file, for a firmware that boots another one
+than the two default ones.
+It is named relative to the boot partition, as
+.Pa EFI/custom/loader.efi ,
+and offered for creation where it does not exist.
+Not with
+.Fl b
+or
+.Fl B .
+.It Fl F
+With
+.Fl B :
+instead of
+.Ql bectl activate -t ,
+create an inactive firmware entry booting the new loader with
+.Ql rootdev=zfs: Ns Ar pool Ns /ROOT/ Ns Ar name Ns \&: ,
+and set it as
+.Va BootNext ,
+so the firmware boots it once.
+With
+.Fl K :
+remove that entry.
+.It Fl h
+Print the usage and exit.
+.It Fl j Ar njobs
+The number of parallel
+.Xr make 1
+jobs; the default is
+.Va hw.ncpu .
+.It Fl K
+Keep the upgrade, run from inside the boot environment
+.Fl B
+made:
+.Ql bectl activate
+makes it the default, and its loader becomes the default one, checked
+as above; the one-time loader file is removed.
+Then, when the root pool holds a checkpoint, offer to discard it,
+whoever took it.
+.It Fl l Ar file
+Record the run in
+.Ar file ,
+which cannot be inside
+.Pa /usr/src .
+.It Fl M
+As
+.Fl R ,
+to the newest release branch of the next major version after the
+running kernel's, never further; where that major has no release yet,
+as
+.Fl R .
+Install the kernel only, reboot, then run again with
+.Fl N
+for the world; with
+.Fl B ,
+one run does both.
+.It Fl m Ar make.conf
+Build and install with this
+.Pa make.conf
+.Pq Ev __MAKE_CONF
+instead of
+.Pa /etc/make.conf ;
+.Ev KERNCONF
+is read from it.
+.It Fl N
+Install only, from the existing
+.Pa /usr/obj :
+a
+.Fl b
+run, here or on the build host, or an interrupted run.
+.It Fl p
+Fast-forward the branch of
+.Pa /usr/src
+to its upstream after the fetch, without asking; stop when it has local
+commits.
+Not with
+.Fl N
+or
+.Fl E .
+.It Fl R
+Switch
+.Pa /usr/src
+to the newest
+.Pa releng/X.Y
+of its major version, then pull as
+.Fl p .
+X is taken from the branch, when it is
+.Pa releng/X.Y
+or
+.Pa stable/X ,
+else from the running kernel.
+Only a branch whose
+.Pa newvers.sh
+says RELEASE is taken, never one older than the running system; a tree
+with uncommitted changes or local commits is refused.
+Not with
+.Fl N
+or
+.Fl E .
+.It Fl r Oo Ar user Ns @ Oc Ns Ar host
+Run on
+.Ar host
+instead: copy the script to its
+.Pa /var/tmp
+and run it there inside a
+.Xr tmux 1
+session named
+.Ql upgrade-src ,
+so that a dropped connection does not end the build.
+As a
+.Ar user
+other than root, the copy restarts itself through
+.Xr su 1
+there.
+.Fl r
+again re-attaches to a run still going, with the same
+.Ar user .
+The other options are passed on, and their paths are the host's.
+.It Fl s Ar src.conf
+Build and install with this
+.Pa src.conf
+.Pq Ev SRCCONF .
+.El
+.Pp
+.Fl s
+and
+.Fl m
+reach every
+.Xr make 1
+the script runs, through the environment; a
+.Fl N
+run must be given the ones the build used.
+Progress and warnings go to stderr, the run's facts and results to
+stdout.
+.Sh ENVIRONMENT
+The variables named
+.Ev UPGRADE_SRC_*
+are set by the script for the copies of itself it runs.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /var/log/upgrade-src/YYYYMMDD-HHMMSS.log
+The record of a run, made by
+.Xr script 1 :
+the build output, each question and the answer typed, and the exit
+status, under a header naming the host, the kernel and the command.
+.It Pa /var/tmp/upgrade-src.run.XXXXXX
+The copy of the script a run reads, so that an edit of the script
+during a run of hours does not change what it executes.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The run is done.
+.It 1
+A step failed.
+.It 2
+A usage error.
+.El
+.Pp
+With
+.Fl r ,
+the run's status stays in its log on the host.
+.Sh EXAMPLES
+Pull the branch, build and install:
+.Bd -literal -offset indent
+# upgrade-src -p
+.Ed
+.Pp
+Move to the newest release, of the next major version when there is
+one, with a pool checkpoint first; once rebooted and found good, keep
+it and drop the checkpoint:
+.Bd -literal -offset indent
+# upgrade-src -C -M
+# upgrade-src -K
+.Ed
+.Pp
+Build for another configuration on a build host, then install on each
+target sharing
+.Pa /usr/src
+and
+.Pa /usr/obj :
+.Bd -literal -offset indent
+# upgrade-src -b -s /etc/src-pi.conf -m /etc/make-pi.conf
+# upgrade-src -N -s /etc/src-pi.conf -m /etc/make-pi.conf
+.Ed
+.Pp
+Install into a boot environment booted once, on another host, in
+.Xr tmux 1 :
+.Bd -literal -offset indent
+$ upgrade-src -r admin@host -B auto
+.Ed
+.Sh SEE ALSO
+.Xr tmux 1 ,
+.Xr build 7 ,
+.Xr bectl 8 ,
+.Xr efibootmgr 8 ,
+.Xr etcupdate 8 ,
+.Xr zpool-checkpoint 8
+.Sh CAVEATS
+Run it inside
+.Xr tmux 1
+or
+.Xr screen 1 :
+.Cm buildworld
+takes hours on a small machine.
+.Pp
+Started by a user other than root, it restarts itself through
+.Xr su 1 ,
+which asks for root's password.
+.Pp
+Rewinding a checkpoint takes back everything written on the pool since,
+not only the upgrade.
+.Fl K
+discards the pool's checkpoint whoever took it.

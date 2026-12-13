@@ -1,0 +1,6 @@
+#!/bin/sh
+# su: records its arguments in $SU_ARGV, one per line, and the command
+# upgrade-src hands root's shell through the environment,
+# $UPGRADE_SRC_SU, in $SU_CMD; runs nothing and asks for no password.
+printf '%s\n' "$@" > "$SU_ARGV"
+printf '%s\n' "${UPGRADE_SRC_SU-}" > "$SU_CMD"

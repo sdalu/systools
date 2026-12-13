@@ -1,0 +1,9 @@
+#!/bin/sh
+# id: answers -u with $ID_U when it is set, so a tool's root check sees
+# the user the test names whoever runs the suite; anything else, or -u
+# with ID_U unset, goes to the real id.
+if [ "${1-}" = -u ] && [ "$#" -eq 1 ] && [ -n "${ID_U-}" ]; then
+    printf '%s\n' "$ID_U"
+    exit 0
+fi
+PATH=$ORIG_PATH exec id "$@"

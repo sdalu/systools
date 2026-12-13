@@ -1,0 +1,5 @@
+#!/bin/sh
+# scp: records its arguments in $SCP_ARGV, one per line, copies nothing,
+# and exits $SCP_EXIT (default 0).
+printf '%s\n' "$@" > "$SCP_ARGV"
+exit "${SCP_EXIT:-0}"
