@@ -1,9 +1,18 @@
 #!/bin/sh
-# tmux: logs each call to $TMUX_LOG, a line "tmux [arg] [arg]..."; answers
-# has-session -t =NAME for the names listed in $TMUX_SESSIONS; with
-# $TMUX_RUN set, runs the command of new-session in its -c directory, with
-# its -e variables and of the caller's only HOME and the claude stand-in's
-# CLAUDE_LOG and CLAUDE_EXIT, as a tmux server started elsewhere would.
+# tmux: logs each call to $TMUX_LOG, a line "tmux [arg] [arg]...", a leading
+# -S SOCKET included.  $TMUX_SESSIONS lists the tmux sessions, a line
+# "NAME [OWNER]" each, OWNER the session its @claude-session option names;
+# without the file no server runs.  has-session answers for those names,
+# with tmux's own messages, or fails with $TMUX_ERROR when it is set;
+# show-options -qv @claude-session gives OWNER.  display-message -p -t PANE
+# gives the tmux session of PANE on the server -S names, from $TMUX_PANES, a
+# line "SOCKET PANE NAME" each, and like tmux prints nothing, with status 0,
+# for a pane not there.  new-session and new-window fail with
+# $TMUX_NEW_ERROR when it is set; with $TMUX_RUN set they run their command
+# in its -c directory, in pane %7 of a server at /tmp/fake-tmux, with their
+# -e variables and of the caller's only HOME and the claude stand-in's
+# CLAUDE_LOG and CLAUDE_EXIT, as a tmux server started elsewhere would; and
+# like a detached tmux, exit 0 whatever the command's status.
 {
     printf 'tmux'
     for arg; do
@@ -12,12 +21,57 @@
     printf '\n'
 } >> "${TMUX_LOG:-/dev/null}"
 
+socket=
+if [ "${1-}" = -S ]; then
+    socket=$2
+    shift 2
+fi
+
+# target ARGS... — the value of -t in ARGS, '=' and a final ':' taken off.
+target() {
+    while [ $# -gt 0 ]; do
+        if [ "$1" = -t ]; then
+            t=${2#=}
+            printf '%s\n' "${t%:}"
+            return 0
+        fi
+        shift
+    done
+}
+
 case ${1-} in
 has-session)
-    [ -f "${TMUX_SESSIONS-}" ] || exit 1
-    grep -qxF -- "${3#=}" "$TMUX_SESSIONS"
+    if [ -n "${TMUX_ERROR-}" ]; then
+        printf '%s\n' "$TMUX_ERROR" >&2
+        exit 1
+    fi
+    if [ ! -f "${TMUX_SESSIONS-}" ]; then
+        printf 'no server running on /tmp/fake-tmux\n' >&2
+        exit 1
+    fi
+    t=$(target "$@")
+    if ! awk -v t="$t" '$1 == t { found = 1 } END { exit !found }' \
+        "$TMUX_SESSIONS"; then
+        printf "can't find session: %s\n" "$t" >&2
+        exit 1
+    fi
     ;;
-new-session)
+show-options)
+    t=$(target "$@")
+    awk -v t="$t" '$1 == t { print $2 }' "${TMUX_SESSIONS:-/dev/null}"
+    ;;
+display-message)
+    shift
+    pane=$(target "$@")
+    [ -f "${TMUX_PANES-}" ] || exit 0
+    awk -v s="$socket" -v p="$pane" '$1 == s && $2 == p { print $3 }' \
+        "$TMUX_PANES"
+    ;;
+new-session | new-window)
+    if [ -n "${TMUX_NEW_ERROR-}" ]; then
+        printf '%s\n' "$TMUX_NEW_ERROR" >&2
+        exit 1
+    fi
     [ -n "${TMUX_RUN-}" ] || exit 0
     shift
     dir=.
@@ -36,7 +90,9 @@ $2"; shift 2 ;;
     cd -- "$dir" || exit 1
     keep="HOME=$HOME
 CLAUDE_LOG=${CLAUDE_LOG-}
-CLAUDE_EXIT=${CLAUDE_EXIT-}"
+CLAUDE_EXIT=${CLAUDE_EXIT-}
+TMUX=/tmp/fake-tmux,1,0
+TMUX_PANE=%7"
     for v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
         unset "$v" 2> /dev/null || true
     done
@@ -50,6 +106,7 @@ CLAUDE_EXIT=${CLAUDE_EXIT-}"
 $keep
 $vars
 EOF
-    "$@" < /dev/null
+    "$@" < /dev/null || true
     ;;
 esac
+exit 0

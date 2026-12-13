@@ -1,4 +1,4 @@
-.Dd November 5, 2026
+.Dd December 13, 2026
 .Dt CLAUDE-SESSION 1
 .Os
 .Sh NAME
@@ -6,12 +6,12 @@
 .Nd start or resume the Claude Code session that owns a directory
 .Sh SYNOPSIS
 .Nm
-.Op Fl bnTt
+.Op Fl abdFNnt
 .Op Fl f Ar table
 .Oo Ar name Ns Oo : Ns Ar local Oc Oc
 .Op Ar claude-arg ...
 .Nm
-.Op Fl bnTt
+.Op Fl abdFNnt
 .Op Fl f Ar table
 .Fl -
 .Op Ar claude-arg ...
@@ -247,6 +247,22 @@ Bundler's other settings, such as
 are left as they are.
 .Sh OPTIONS
 .Bl -tag -width Ds
+.It Fl a
+When the session is running in a
+.Xr tmux 1
+pane, go to that pane: attach to its tmux session, or switch to it from
+inside tmux, the pane's window and the pane made current.
+The pane is the one the lock recorded when
+.Nm
+started the session there, with or without
+.Fl t ;
+a session running elsewhere, or started some other way, is asked about
+as without the option, the message saying it is in no pane to go to.
+Arguments for
+.Ic claude
+are refused there, since a session running already would not get them.
+A pane on another tmux server than the one this terminal is in is
+refused too.
 .It Fl b
 Batch: ask nothing, for use from a script.
 Where
@@ -255,6 +271,32 @@ would ask \(em the session already running, a name found only within
 another \(em it fails instead, with the status that says why
 .Pq Sx EXIT STATUS ;
 for a name found within one other, the message names it.
+.It Fl d
+With
+.Fl t ,
+start the session in tmux without going there: neither attach nor
+switch, and, in a tmux session already made for it, leave the current
+window as it is.
+For a script, with
+.Fl b .
+Refused without
+.Fl t ,
+and with
+.Fl a .
+.It Fl F
+Resume the newest conversation so titled into a copy, a conversation of
+its own
+.Pq Ic claude Fl -fork-session ;
+the copy, being the newest, is the one resumed next, and the original is
+kept as it was.
+With no conversation to copy, nothing starts.
+Refused with
+.Fl N ,
+and, with
+.Fl a ,
+for a session running in a pane, as
+.Fl N
+is.
 .It Fl f Ar table
 Read the sessions from
 .Ar table
@@ -266,27 +308,43 @@ Print the usage and exit.
 List the sessions of the table, then those running and those under the
 roots that it lacks, each with its directory and its state:
 .Ql running, pid N ,
+followed by what Claude Code's registry says the session is doing, as it
+writes it
+.Po
+.Ql busy ,
+.Ql idle ,
+.Ql shell ,
+when it says
+.Pc ,
 .Ql resumes ID ,
 .Ql new ,
 or
 .Ql no such directory .
-.It Fl n
-Print the command that would be run, quoted for a shell, instead of
-running it.
-.It Fl T
-Attach to the session's
-.Xr tmux 1
-session, named as for
-.Fl t ,
-when it exists, or switch to it from inside tmux; otherwise start the
-session here, outside tmux, as without the option.
-It does not make a tmux session, and goes with
+.It Fl N
+Start a new conversation rather than resume the newest so titled; being
+then the newest itself, it is the one resumed next.
+Under
 .Fl t
-only to be refused.
+the run inside tmux starts it.
+With
+.Fl a ,
+a session running in a pane is refused rather than gone to, since its
+conversation is the one running.
+.It Fl n
+Print the commands that would be run, quoted for a shell, instead of
+running them, and ask nothing: where
+.Nm
+would ask, it fails as with
+.Fl b .
+Under
+.Fl t ,
+the tmux commands come first, then the
+.Ic claude
+command the run inside tmux would run.
 .It Fl t
-Run the session in a
-.Xr tmux 1
-session of the same name,
+Start the session in
+.Xr tmux 1 ,
+in a tmux session of the same name,
 .Ql \&:
 and
 .Ql \&.
@@ -295,20 +353,31 @@ turned into
 and
 .Ql _ ,
 which tmux refuses in a name.
-When that tmux session exists, attach to it, or switch to it from
-inside tmux, and start nothing: a session running there is not asked
-about.
-Otherwise create it in the session's directory, running
+When there is none, it is made, in the session's directory, and marked
+as made for the session, by its option
+.Ql @claude-session ;
+when there is one so marked, the session starts in a new window of it,
+as when
+.Ic claude
+has exited there.
+A tmux session of that name not so marked is refused, and left alone.
+Either way
 .Nm
+runs there again, with
 .Fl b
-there on the session, so that the lock is held inside, and attach to it,
-or, from inside tmux, create it detached and switch to it.
+and on the session, so that the lock is held inside, and the terminal
+attaches to it, or, from inside tmux, switches to it.
+It only starts: a session already running is asked about as without the
+option, and a specialised session answered for starts in tmux.
+With
+.Fl a
+as well, a session running in a pane is gone to instead.
 The variables
 .Nm
 reads, and
 .Ev PATH ,
 are passed with
-.Ql tmux new-session -e ,
+.Ql tmux -e ,
 since a tmux server already running does not give a new session the
 caller's environment.
 When the run inside fails, its pane waits for Enter before it closes,
@@ -362,10 +431,33 @@ The exit status of
 .Fl l
 and
 .Fl n ;
-1 when the table cannot be read or is malformed, the session is unknown,
+once it goes to tmux, with
+.Fl a
+or
+.Fl t ,
+that of the tmux client, not that of
+.Ic claude ;
+1 when tmux fails, or is not there for
+.Fl a
+or
+.Fl t ,
+when a tmux session of the name is not one made for the session,
+when the table cannot be read or is malformed, or one named by
+.Fl f
+is not there, the session is unknown,
 cannot be inferred, is inferred for two directories under the roots, or
-has no directory, or a local name is empty or malformed;
-2 for a usage error;
+has no directory, or a local name is empty or malformed, or
+.Fl F
+finds no conversation to copy;
+2 for a usage error, and for arguments to
+.Ic claude ,
+or
+.Fl N
+or
+.Fl F ,
+given with
+.Fl a
+when it would go to a pane;
 3 when the session is already running, and no specialised session is
 started instead;
 4 when the name is not exact: found only within the name of one session
@@ -396,14 +488,19 @@ $ claude-session planner
 Start ThermidorPlanner (/home/sdalu/Repos/thermidor-planner)? [y/N] y
 .Ed
 .Pp
-In tmux, from anywhere, attaching when it already runs there:
+Back to it in its tmux pane when it runs there, else start it in tmux:
 .Bd -literal -offset indent
-$ claude-session -t ThermidorPlanner
+$ claude-session -at ThermidorPlanner
 .Ed
 .Pp
-Back to it when it runs in tmux, else here:
+Back to it in its tmux pane when it runs there, else start it here:
 .Bd -literal -offset indent
-$ claude-session -T ThermidorPlanner
+$ claude-session -a ThermidorPlanner
+.Ed
+.Pp
+From a script, in tmux, without going there:
+.Bd -literal -offset indent
+$ claude-session -bdt ThermidorPlanner
 .Ed
 .Pp
 A second session in a repository whose session is running, without the

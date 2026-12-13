@@ -437,6 +437,21 @@ Claude Code's own files with grep and sed rather than `jq`, which would
 be the one extra a tool here does not need for its job; the price is
 that a change of their format breaks the tool, as the README says.
 
+Resuming is the default, and `-N` the exception, because the tool is
+there to come back to one conversation per session: forgetting an
+opt-in `-r` would start a fresh one, which would then be the newest so
+titled, and every later run would resume it, the real history out of
+reach with nothing said. A new conversation is asked for, and becomes
+the one resumed next. `-N` with `-a` is refused when it would go to a
+pane, as arguments for claude are: the conversation there is the one
+running, not a new one. `-F` is the middle way, claude's
+`--fork-session`: the history kept, in a conversation of its own. Being
+named like the session, the copy is the newest so titled and the one
+resumed next, as a new one would be; the original stays as it was, to
+be found by its id. With nothing to copy it refuses rather than start
+a new conversation, which is what `-N` is for; that is known before
+tmux, so the refusal comes in the terminal at hand, not in a pane.
+
 A session already running is not simply refused: the answer offered is
 a specialised session `NAME:LOCAL`, named so that it is plainly a second
 session in NAME's directory, rather than a second copy of NAME, which
@@ -471,21 +486,55 @@ short lock itself is given up after three seconds rather than broken,
 since a run cannot tell a stale lock from a slow one. The price is one
 waiting `sh` per session.
 
-With `-t` the session runs in a tmux session of its name, and an
-existing one is attached to rather than refused: there, "already
-running" means "go to it". Claude Code's own `--tmux` serves only
-worktrees, and its split panes only teammates of one session, so neither
-fits one session per repository. The run inside tmux is
-`claude-session -b` again rather than `claude` itself, so that the lock
-is held where claude runs and the inner run asks nothing it could only
-ask in a pane about to close; on a failure that pane waits for Enter.
-The variables the tool reads go with `tmux new-session -e`, because a
-tmux server already running gives a new session its own environment,
-not the caller's. `-T` only attaches: a session already in tmux is
-gone back to, and one that is not starts in the terminal at hand, so
-that going back to a session never makes a tmux session it was not
-meant to have. The registry is still read, for sessions
-started with plain `claude`.
+Two options say where, each answering one question, so that they
+combine rather than exclude each other: `-a` says what to do when the
+session is already running (go to its tmux pane, rather than ask), and
+`-t` where to start it when it is not (in tmux, rather than here). `-at`
+is the usual pair: back to it, or start it in tmux. Claude Code's own
+`--tmux` serves only worktrees, and its split panes only teammates of
+one session, so neither fits one session per repository.
+
+Whether a session runs is the lock's to say, never a tmux session's
+name: a name proves nothing, since claude may have exited in it, the
+user may have made one of that name, and `A:b` and `A-b` both map to
+`A-b`. So the lock records the tmux server's socket and the pane, when
+the session starts in one, and `-a` goes to that pane, asking tmux
+first whether it is still there -- `display-message` on a pane gone
+prints nothing and exits 0, so the answer is its output, not its
+status. A session started with plain `claude` is still seen running, by
+the registry, but has no pane to go to: it is asked about as without
+`-a`. Arguments for claude given with `-a` are refused when it goes to
+a pane, since the session running would never get them.
+
+`-t` marks the tmux session it makes, by the option `@claude-session`,
+and starts in a new window of one so marked, which is how a session
+whose claude has exited starts again in its own tmux session. One of
+that name not so marked is refused rather than taken over: it is
+someone else's. The run inside tmux is `claude-session -b` again rather
+than `claude` itself, so that the lock is held where claude runs and
+the inner run asks nothing it could only ask in a pane about to close;
+on a failure that pane waits for Enter. The variables the tool reads go
+with `tmux new-session -e` (or `new-window -e`), because a tmux server
+already running gives a new pane its own environment, not the caller's.
+Once the terminal goes to tmux, the exit status is the tmux client's:
+carrying claude's out through a file is not worth its cost. `-d` keeps
+the terminal out of it, for a script: `-t` without the attach, and a
+window made in an existing tmux session with `-d` too, since one made
+current would take the view of whoever is attached there. It goes only
+with `-t`, and not with `-a`, which is all about going there.
+
+`-l` adds what Claude Code's registry says a session running is doing,
+its `status` as written there (`busy`, `idle` and `shell` seen so far),
+rather than a set of words of the tool's own, which a new state of
+Claude Code's would fall outside of.
+
+`-n` is a dry run of the whole decision, so it asks nothing, as `-b`:
+a question answered would print a command for a choice never made.
+Under `-t` it prints the tmux commands and then the claude command the
+run inside would run. `-l` runs nothing, so the options that change a
+run (`-a`, `-b`, `-d`, `-F`, `-N`, `-n`, `-t`) are refused beside it rather than ignored,
+and a table `-f` names must be there, where the default one may not be
+yet: a mistyped path would otherwise read as an empty table.
 
 Claude Code keeps its temporary files -- tool output, scratch files,
 the sockets sessions message each other by -- under

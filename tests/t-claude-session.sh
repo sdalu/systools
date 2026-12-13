@@ -8,7 +8,12 @@
 # written; a name found in the table, among the running sessions or in
 # the conversations; a running session's specialised NAME:LOCAL, asked
 # for or named; -- ending the name; a name found under the roots, ambiguous there,
-# or found approximately and confirmed; -l, -n and the arguments passed on.
+# or found approximately and confirmed; -l, -n and the arguments passed on;
+# -t starting in a tmux session marked as the session's, or a new window of
+# it, refusing one not so marked; -a going to the pane the lock recorded;
+# -N a new conversation, refused with -a for a session in a pane; -F a copy
+# of the last; -dt in tmux without going there; -l saying what a running
+# session is doing.
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "$0")/lib.sh"
 
@@ -106,6 +111,29 @@ check_eq "$(sed -n 's/^tmpdir //p' "$CLAUDE_LOG")" "$root/elsewhere/cct" \
     "CLAUDE_CODE_TMPDIR set: claude gets the caller's"
 check_eq "$(find "$root/elsewhere/cct" -prune -type d -perm 700)" "$root/elsewhere/cct" \
     "CLAUDE_CODE_TMPDIR set, not there: made, private"
+
+cs -N Alpha
+check_rc 0 "-N: exit 0"
+check_eq "$(args | sed -n '1,2p')" "-n
+Alpha" "-N: a new conversation, none resumed"
+cs -n -N Alpha
+check_not_in "$out" "'--resume'" "-n -N: no conversation resumed in the command"
+cs -F Alpha
+check_rc 0 "-F: exit 0"
+check_eq "$(args | sed -n '1,4p')" "--resume
+a-new
+-n
+Alpha" "-F: the newest conversation so titled"
+check_in "$(args)" "--fork-session" "-F: resumed into a copy"
+cs -F Beta
+check_rc 1 "-F, no conversation: exit 1"
+check_in "$err" "no conversation of Beta to copy: nothing started" \
+    "-F, no conversation: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-F, no conversation: no claude"
+cs -F -N Alpha
+check_rc 2 "-F and -N together: a usage error"
+cs -d Alpha
+check_rc 2 "-d without -t: a usage error"
 
 export TERM_TITLE_LOG="$root/term-title.log"
 : > "$TERM_TITLE_LOG"
@@ -384,14 +412,22 @@ cs -f "$root/shared" Also
 check_rc 0 "two sessions in a directory: a name picks one"
 check_eq "$(args | sed -n 2p)" Also "a shared directory, named: that session"
 cs -f "$root/none" Alpha
+check_rc 1 "-f, a table not there: exit 1"
+check_in "$err" "no table $root/none" "-f, a table not there: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-f, a table not there: no claude"
+sessions=$CLAUDE_SESSIONS
+export CLAUDE_SESSIONS="$root/none"
+cs Alpha
+export CLAUDE_SESSIONS="$sessions"
 check_rc 0 "a name not in the table: found from its conversation"
 check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/alpha" \
     "a name from its conversation: in the conversation's directory"
 if [ -e "$root/none" ]; then
-    fail "no table: none made"
+    fail "the default table not there: none made"
 else
-    pass "no table: none made"
+    pass "the default table not there: none made"
 fi
+: > "$root/none"
 mkdir -p "$root/roam"
 registry "$$" Roamer "$root/roam"
 registry "$PPID" Wanderer "$root/roam"
@@ -402,6 +438,14 @@ check_in "$(printf '%s\n' "$out" | grep '^Roamer')" "running, pid $$" \
     "-l: a running session the table lacks"
 check_in "$(printf '%s\n' "$out" | grep '^Wanderer')" "running, pid $PPID" \
     "-l: two running sessions the table lacks, a line each"
+check_in "$(printf '%s\n' "$out" | grep '^Roamer')" "running, pid $$, idle" \
+    "-l: what the registry says a running session is doing"
+sed 's/"status":"idle"/"status":"busy"/' \
+    "$CLAUDE_CONFIG_DIR/sessions/$PPID.json" > "$root/busy.json"
+mv -- "$root/busy.json" "$CLAUDE_CONFIG_DIR/sessions/$PPID.json"
+cs -f "$root/none" -l
+check_in "$(printf '%s\n' "$out" | grep '^Wanderer')" "running, pid $PPID, busy" \
+    "-l: busy, as the registry writes it"
 cs -n Alpha
 check_in "$out" "Roamer               $root/roam" \
     "the prompt: a running session the table lacks among the others"
@@ -568,11 +612,15 @@ export CLAUDE_SESSION_ROOTS="$root/repos1:~/repos2"
 
 # A name found nowhere: looked for within the names known.
 printf 'y\n' > "$root/answer"
-cs -n planner < "$root/answer"
+cs planner < "$root/answer"
 check_rc 0 "part of a name, confirmed: exit 0"
 check_in "$err" "Start ThermidorPlanner ($root/repos1/thermidor-planner)? [y/N]" \
     "part of a name: asks"
-check_in "$out" "claude '-n' 'ThermidorPlanner'" "part of a name, confirmed: that session"
+check_eq "$(args | sed -n 2p)" ThermidorPlanner "part of a name, confirmed: that session"
+cs -n planner < "$root/answer"
+check_rc 4 "-n, part of a name: exit 4"
+check_not_in "$err" "[y/N]" "-n, part of a name: nothing asked"
+check_eq "$out" "" "-n, part of a name: nothing printed"
 printf 'n\n' > "$root/answer"
 cs planner < "$root/answer"
 check_rc 4 "part of a name, declined: exit 4"
@@ -580,8 +628,8 @@ check_eq "$(cat "$CLAUDE_LOG")" "" "part of a name, declined: no claude"
 cs planner < /dev/null
 check_rc 4 "part of a name, no answer: exit 4"
 printf 'y\n' > "$root/answer"
-cs -n thermidorplanner:x < "$root/answer"
-check_in "$out" "claude '-n' 'ThermidorPlanner:x'" \
+cs thermidorplanner:x < "$root/answer"
+check_eq "$(args | sed -n 2p)" ThermidorPlanner:x \
     "a name in another case, specialised: the session, specialised"
 cs dup < /dev/null
 check_rc 4 "several sessions match: exit 4"
@@ -615,10 +663,12 @@ check_rc 1 "-b, no name matches: exit 1"
 cs -b -n ThermidorPlanner < /dev/null
 check_rc 0 "-b, an exact name: exit 0"
 
-# -t: the session in a tmux session of its name.
-export TMUX_LOG="$root/tmux.log" TMUX_SESSIONS="$root/tmux.sessions"
+# -t: the session started in tmux, in a tmux session of its name.
+export TMUX_LOG="$root/tmux.log" TMUX_SESSIONS="$root/tmux.sessions" \
+    TMUX_PANES="$root/tmux.panes"
 : > "$TMUX_SESSIONS"
-unset TMUX
+: > "$TMUX_PANES"
+unset TMUX TMUX_PANE
 tx() {
     : > "$TMUX_LOG"
     cs "$@"
@@ -629,10 +679,13 @@ unset TMUX_RUN
 check_rc 0 "-t, no tmux session: exit 0"
 check_in "$(cat "$TMUX_LOG")" "tmux [has-session] [-t] [=Beta]" \
     "-t: looks for the tmux session, by its exact name"
-check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-A] " \
-    "-t, outside tmux: a new tmux session, attached"
-check_in "$(cat "$TMUX_LOG")" "[-s] [Beta] [-c] [$HOME/beta]" \
-    "-t: named after the session, in its directory"
+check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-d] [-s] [Beta] " \
+    "-t, no tmux session: one made, named after the session"
+check_in "$(cat "$TMUX_LOG")" "[-c] [$HOME/beta]" "-t: in the session's directory"
+check_in "$(cat "$TMUX_LOG")" "tmux [set-option] [-t] [=Beta:] [@claude-session] [Beta]" \
+    "-t, no tmux session: the one made marked as the session's"
+check_eq "$(tail -n 1 "$TMUX_LOG")" "tmux [attach-session] [-t] [=Beta]" \
+    "-t, outside tmux: then attached to"
 check_in "$(cat "$TMUX_LOG")" "[-e] [CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR]" \
     "-t: CLAUDE_CONFIG_DIR, set by the caller, passed"
 check_in "$(cat "$TMUX_LOG")" "[-e] [CLAUDE_CODE_TMPDIR=$HOME/tmp]" \
@@ -655,37 +708,110 @@ unset BUNDLER_ORIG_PATH
 check_in "$(cat "$TMUX_LOG")" "[-e] [PATH=$plain_path]" \
     "-t, a bundle's environment: tmux given the PATH before the bundle"
 
+rm -f -- "$TMUX_SESSIONS"
+tx -t Beta
+check_rc 0 "-t, no tmux server: exit 0"
+check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-d] [-s] [Beta] " \
+    "-t, no tmux server: a tmux session made"
+: > "$TMUX_SESSIONS"
+export TMUX_ERROR="error connecting to /tmp/x (Permission denied)"
+tx -t Beta
+unset TMUX_ERROR
+check_rc 1 "-t, tmux failing otherwise: exit 1"
+check_in "$err" "tmux: error connecting to /tmp/x (Permission denied)" \
+    "-t, tmux failing otherwise: its message"
+check_not_in "$(cat "$TMUX_LOG")" "new-session" \
+    "-t, tmux failing otherwise: no tmux session made"
+export TMUX_NEW_ERROR="duplicate session: Beta"
+tx -t Beta
+unset TMUX_NEW_ERROR
+check_rc 1 "-t, the tmux session not made: exit 1"
+check_in "$err" "tmux: duplicate session: Beta" \
+    "-t, the tmux session not made: tmux's message"
+check_not_in "$(cat "$TMUX_LOG")" "attach-session" \
+    "-t, the tmux session not made: nothing attached to"
+
+printf 'Beta Beta\n' > "$TMUX_SESSIONS"
+export TMUX_RUN=1
+tx -t Beta
+unset TMUX_RUN
+check_rc 0 "-t, its tmux session there, claude gone: exit 0"
+check_in "$(cat "$TMUX_LOG")" "tmux [new-window] [-t] [=Beta:] " \
+    "-t, its tmux session there, claude gone: a new window in it"
+check_not_in "$(cat "$TMUX_LOG")" "new-session" \
+    "-t, its tmux session there: no other made"
+check_not_in "$(cat "$TMUX_LOG")" "set-option" \
+    "-t, its tmux session there: marked already"
+check_eq "$(tail -n 1 "$TMUX_LOG")" "tmux [attach-session] [-t] [=Beta]" \
+    "-t, its tmux session there: attached to"
+check_eq "$(args | sed -n 2p)" Beta "-t, its tmux session there: claude runs again"
 printf 'Beta\n' > "$TMUX_SESSIONS"
 tx -t Beta
-check_rc 0 "-t, the tmux session there: exit 0"
-check_in "$(cat "$TMUX_LOG")" "tmux [attach-session] [-t] [=Beta]" \
-    "-t, the tmux session there, outside tmux: attached to"
-check_not_in "$(cat "$TMUX_LOG")" "new-session" "-t, the tmux session there: none made"
-check_eq "$(cat "$CLAUDE_LOG")" "" "-t, the tmux session there: no claude"
-registry "$$" Beta
-tx -t Beta < /dev/null
-check_rc 0 "-t, running in its tmux session: attached to, nothing asked"
-check_not_in "$err" "[a]bort" "-t, running in its tmux session: no question"
-export TMUX=/tmp/fake,1,0
+check_rc 1 "-t, a tmux session of that name not made for it: exit 1"
+check_in "$err" "tmux session Beta was not made for Beta: nothing started" \
+    "-t, a tmux session of that name not made for it: said so"
+check_not_in "$(cat "$TMUX_LOG")" "new-" \
+    "-t, a tmux session of that name not made for it: left alone"
+check_eq "$(cat "$CLAUDE_LOG")" "" \
+    "-t, a tmux session of that name not made for it: no claude"
+printf 'Beta Alpha\n' > "$TMUX_SESSIONS"
 tx -t Beta
-unset TMUX
-check_in "$(cat "$TMUX_LOG")" "tmux [switch-client] [-t] [=Beta]" \
-    "-t, the tmux session there, inside tmux: switched to"
+check_in "$err" "was not made for Beta but for Alpha" \
+    "-t, a tmux session made for another: named"
 : > "$TMUX_SESSIONS"
-tx -t -b Beta
-check_rc 3 "-t, running outside tmux, -b: exit 3"
-check_not_in "$(cat "$TMUX_LOG")" "new-session" \
-    "-t, running outside tmux: no tmux session made"
-rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 
-export TMUX=/tmp/fake,1,0
+export TMUX=/tmp/fake-tmux,1,0
 tx -t Beta
 unset TMUX
 check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-d] " \
     "-t, inside tmux: the tmux session made detached"
-check_in "$(tail -n 1 "$TMUX_LOG")" "tmux [switch-client] [-t] [=Beta]" \
+check_eq "$(tail -n 1 "$TMUX_LOG")" "tmux [switch-client] [-t] [=Beta]" \
     "-t, inside tmux: then switched to"
 
+tx -d -t Beta
+check_rc 0 "-dt: exit 0"
+check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-d] [-s] [Beta] " \
+    "-dt: the tmux session made"
+check_in "$(cat "$TMUX_LOG")" "tmux [set-option] [-t] [=Beta:] [@claude-session] [Beta]" \
+    "-dt: and marked"
+check_not_in "$(cat "$TMUX_LOG")" "attach-session" "-dt: not attached to"
+export TMUX=/tmp/fake-tmux,1,0
+tx -d -t Beta
+unset TMUX
+check_not_in "$(cat "$TMUX_LOG")" "switch-client" "-dt, inside tmux: not switched to"
+printf 'Beta Beta\n' > "$TMUX_SESSIONS"
+tx -d -t Beta
+check_in "$(cat "$TMUX_LOG")" "tmux [new-window] [-d] [-t] [=Beta:] " \
+    "-dt, its tmux session there: a window made, not made current"
+: > "$TMUX_SESSIONS"
+tx -n -d -t Beta
+check_not_in "$out" "'attach-session'" "-n -dt: no attach printed"
+tx -d -a -t Beta
+check_rc 2 "-d with -a: a usage error"
+tx -t -F Beta
+check_rc 1 "-t -F, no conversation: refused"
+check_not_in "$(cat "$TMUX_LOG")" "new-" "-t -F, no conversation: refused before tmux"
+tx -n -t -F Alpha
+check_in "$out" "'-b' '-F' 'Alpha'" "-t -F: the run inside copies the conversation"
+
+tx -n -t Beta
+check_rc 0 "-n -t: exit 0"
+check_eq "$(cat "$TMUX_LOG")" "tmux [has-session] [-t] [=Beta]" \
+    "-n -t: tmux only asked, nothing made"
+check_in "$out" "'tmux' 'new-session' '-d' '-s' 'Beta' " \
+    "-n -t: the tmux session it would make"
+check_in "$out" "'tmux' 'set-option' '-t' '=Beta:' '@claude-session' 'Beta'
+'tmux' 'attach-session' '-t' '=Beta'
+cd '$HOME/beta' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '-n' 'Beta'" \
+    "-n -t: then marked, attached to, and the claude command the run inside would run"
+tx -n -t -N Alpha
+check_in "$out" "'-b' '-N' 'Alpha'" "-t -N: the run inside starts a new conversation"
+check_not_in "$out" "'--resume'" "-t -N: none resumed in the claude command"
+export TMUX_RUN=1
+tx -t -N Alpha
+unset TMUX_RUN
+check_eq "$(args | sed -n '1,2p')" "-n
+Alpha" "-t -N: inside tmux, a new conversation"
 tx -n -t Alpha:fix.x
 check_in "$out" "'-s' 'Alpha-fix_x'" \
     "-t: ':' and '.' turned into '-' and '_' for tmux"
@@ -696,31 +822,21 @@ tx -n -t Beta
 check_not_in "$out" "CLAUDE_CONFIG_DIR" \
     "-t: CLAUDE_CONFIG_DIR, unset, not passed: Claude Code would look for its account elsewhere"
 export CLAUDE_CONFIG_DIR="$config"
-check_not_in "$(cat "$TMUX_LOG")" "new-session" "-n -t: no tmux session made"
 
-# -T: attached to the tmux session when there is one, else started here.
-printf 'Beta\n' > "$TMUX_SESSIONS"
-tx -T Beta
-check_rc 0 "-T, the tmux session there: exit 0"
-check_in "$(cat "$TMUX_LOG")" "tmux [attach-session] [-t] [=Beta]" \
-    "-T, the tmux session there: attached to"
-check_eq "$(cat "$CLAUDE_LOG")" "" "-T, the tmux session there: no claude here"
-: > "$TMUX_SESSIONS"
-tx -T Beta
-check_rc 0 "-T, no tmux session: exit 0"
-check_not_in "$(cat "$TMUX_LOG")" "new-session" "-T, no tmux session: none made"
-check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/beta" \
-    "-T, no tmux session: the session started here"
-check_eq "$(args | sed -n 2p)" Beta "-T, no tmux session: as itself"
 registry "$$" Beta
-tx -T -b Beta
-check_rc 3 "-T, running outside tmux, -b: exit 3"
+tx -t -b Beta
+check_rc 3 "-t, running, -b: exit 3"
+check_not_in "$(cat "$TMUX_LOG")" "new-" "-t, running: nothing made"
+printf 'fix\n' > "$root/answer"
+cs -n Beta < "$root/answer"
+check_rc 3 "-n, running: exit 3"
+check_not_in "$err" "[a]bort" "-n, running: nothing asked"
+check_eq "$out" "" "-n, running: nothing printed"
+tx -t Beta < "$root/answer"
+check_rc 0 "-t, running, a specialised session asked for: exit 0"
+check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-d] [-s] [Beta-fix] " \
+    "-t, running, a specialised session asked for: started in tmux"
 rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
-tx -T -t Beta
-check_rc 2 "-T and -t together: a usage error"
-check_eq "$(cat "$CLAUDE_LOG")" "" "-T and -t together: no claude"
-tx -T -T -n Beta
-check_rc 0 "-T given twice: as once"
 
 cd "$HOME/beta" || exit 1
 export TMUX_RUN=1
@@ -731,9 +847,103 @@ export CLAUDE_EXIT=5
 tx -t
 unset CLAUDE_EXIT TMUX_RUN
 cd "$top" || exit 1
-check_rc 5 "-t, the run inside failing: its status"
 check_in "$out" "[exit 5] Enter closes this pane." \
     "-t, the run inside failing: the pane waits"
+
+# -a: a session running in a tmux pane gone to there.
+tx -a Beta
+check_rc 0 "-a, not running: exit 0"
+check_not_in "$(cat "$TMUX_LOG")" "new-" "-a, not running: no tmux session made"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/beta" \
+    "-a, not running: the session started here"
+check_eq "$(args | sed -n 2p)" Beta "-a, not running: as itself"
+registry "$$" Beta
+tx -a -b Beta
+check_rc 3 "-a, running in no pane known, -b: exit 3"
+check_in "$err" "Beta is already running, pid $$, in no tmux pane to go to" \
+    "-a, running in no pane known: said so"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+
+export TMUX=/tmp/fake-tmux,1,0 TMUX_PANE=%7 CLAUDE_SLEEP=3
+bgs "$root/p1.out" Beta
+unset TMUX TMUX_PANE CLAUDE_SLEEP
+sleep 1
+check_eq "$(cat "$locks/Beta.lock/socket" "$locks/Beta.lock/pane")" \
+    "/tmp/fake-tmux
+%7" "in a tmux pane: the lock records the server and the pane"
+printf '/tmp/fake-tmux %%7 Work\n' > "$TMUX_PANES"
+tx -a Beta < /dev/null
+check_rc 0 "-a, running in a pane: exit 0"
+check_eq "$(tail -n 1 "$TMUX_LOG")" \
+    "tmux [-S] [/tmp/fake-tmux] [select-window] [-t] [%7] [;] [select-pane] [-t] [%7] [;] [attach-session] [-t] [=Work]" \
+    "-a, running in a pane, outside tmux: its pane, in its tmux session, attached to"
+check_not_in "$err" "[a]bort" "-a, running in a pane: nothing asked"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-a, running in a pane: no claude"
+tx -a -t Beta < /dev/null
+check_in "$(tail -n 1 "$TMUX_LOG")" "[attach-session] [-t] [=Work]" \
+    "-at, running in a pane: gone to, as -a"
+check_not_in "$(cat "$TMUX_LOG")" "new-" "-at, running in a pane: nothing made"
+export TMUX=/tmp/fake-tmux,1,0
+tx -a Beta
+check_in "$(tail -n 1 "$TMUX_LOG")" "[;] [switch-client] [-t] [=Work]" \
+    "-a, running in a pane, inside tmux: switched to"
+export TMUX=/tmp/other,1,0
+tx -a Beta
+unset TMUX
+check_rc 1 "-a, running in another tmux server: exit 1"
+check_in "$err" "Beta runs in the tmux server at /tmp/fake-tmux, not this one" \
+    "-a, running in another tmux server: said so"
+tx -a Beta --model opus
+check_rc 2 "-a, running in a pane, arguments for claude: a usage error"
+check_in "$err" "arguments for claude not passed" \
+    "-a, running in a pane, arguments for claude: said so"
+check_not_in "$(cat "$TMUX_LOG")" "attach-session" \
+    "-a, running in a pane, arguments for claude: not gone to"
+tx -a -N Beta
+check_rc 2 "-a -N, running in a pane: a usage error"
+check_in "$err" "Beta is running in tmux: no new conversation started" \
+    "-a -N, running in a pane: said so"
+check_not_in "$(cat "$TMUX_LOG")" "attach-session" "-a -N, running in a pane: not gone to"
+tx -a -F Beta
+check_rc 2 "-a -F, running in a pane: a usage error"
+tx -n -a Beta
+check_eq "$out" \
+    "'tmux' '-S' '/tmp/fake-tmux' 'select-window' '-t' '%7' ';' 'select-pane' '-t' '%7' ';' 'attach-session' '-t' '=Work'" \
+    "-n -a: the command printed"
+tx -b Beta
+check_rc 3 "running in a pane, without -a: refused, as before"
+: > "$TMUX_PANES"
+tx -a -b Beta
+check_rc 3 "-a, its pane gone: exit 3"
+check_in "$err" "in no tmux pane to go to" "-a, its pane gone: said so"
+rc=0
+wait "$bg_pid" || rc=$?
+check_rc 0 "in a tmux pane: the run there, exit 0"
+gone Beta "in a tmux pane: the lock released, its pane with it"
+
+# Copies, not links: an absolute link is resolved against the native
+# root from the Linux userland, where these binaries are not.
+mkdir -p "$root/notmux"
+case $SH in
+/*) ;;
+*) cp -- "$(command -v "${SH%% *}")" "$root/notmux/${SH%% *}" ;;
+esac
+for t in sed cat; do
+    cp -- "$(command -v "$t")" "$root/notmux/$t"
+done
+# shellcheck disable=SC2123  # tmux is what this PATH lacks
+PATH="$root/notmux"
+tx -a Beta
+PATH=$plain_path
+check_rc 1 "-a without tmux: exit 1"
+check_in "$err" "no tmux, which -a and -t need" "-a without tmux: said so"
+
+for o in -a -b -d -F -N -n -t; do
+    cs -l "$o"
+    check_rc 2 "-l $o: a usage error"
+done
+cs -t -a -n Beta
+check_rc 0 "-a and -t together: allowed"
 
 cs -h
 check_rc 0 "-h: exit 0"
