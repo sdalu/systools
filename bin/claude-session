@@ -622,6 +622,13 @@ tmux_name() {
     printf '%s\n' "$1" | sed 's/:/-/g; s/\./_/g'
 }
 
+# handoff COMMAND... — run COMMAND in this process's place.  exec runs no
+# EXIT trap, so the temporary directory goes first; no lock is held yet.
+handoff() {
+    rm -rf -- "$tmp"
+    exec "$@"
+}
+
 # show — print the command in "$@", quoted for a shell, for -n.
 show() {
     local sep=
@@ -674,7 +681,7 @@ go_pane() {
         show "$@"
         exit 0
     fi
-    exec "$@"
+    handoff "$@"
 }
 
 # tmux_start SESSION DIR SPEC [CLAUDE-ARG...] — run this script again in
@@ -751,7 +758,7 @@ tmux_start() {
     "$@" 2> "$tmp/tmux.err" || err "tmux: $(cat -- "$tmp/tmux.err")"
     [ -z "$mark" ] || tmux set-option -t "=$t:" @claude-session "$s"
     [ -z "$detach" ] || exit 0
-    exec tmux "$go" -t "=$t"
+    handoff tmux "$go" -t "=$t"
 }
 
 # unbundle — undo a Ruby bundle's environment, which a parent run under

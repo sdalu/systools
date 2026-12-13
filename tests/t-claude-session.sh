@@ -673,10 +673,14 @@ tx() {
     : > "$TMUX_LOG"
     cs "$@"
 }
-export TMUX_RUN=1
+# TMPDIR of its own, to see what the run leaves there.
+mkdir -p "$root/tmpd"
+export TMUX_RUN=1 TMPDIR="$root/tmpd"
 tx -t Beta
-unset TMUX_RUN
+unset TMUX_RUN TMPDIR
 check_rc 0 "-t, no tmux session: exit 0"
+check_eq "$(ls -A "$root/tmpd")" "" \
+    "-t, gone to tmux: its temporary files removed, by it and the run inside"
 check_in "$(cat "$TMUX_LOG")" "tmux [has-session] [-t] [=Beta]" \
     "-t: looks for the tmux session, by its exact name"
 check_in "$(cat "$TMUX_LOG")" "tmux [new-session] [-d] [-s] [Beta] " \
@@ -872,8 +876,12 @@ check_eq "$(cat "$locks/Beta.lock/socket" "$locks/Beta.lock/pane")" \
     "/tmp/fake-tmux
 %7" "in a tmux pane: the lock records the server and the pane"
 printf '/tmp/fake-tmux %%7 Work\n' > "$TMUX_PANES"
+export TMPDIR="$root/tmpd"
 tx -a Beta < /dev/null
+unset TMPDIR
 check_rc 0 "-a, running in a pane: exit 0"
+check_eq "$(ls -A "$root/tmpd")" "" \
+    "-a, gone to its pane: its temporary files removed"
 check_eq "$(tail -n 1 "$TMUX_LOG")" \
     "tmux [-S] [/tmp/fake-tmux] [select-window] [-t] [%7] [;] [select-pane] [-t] [%7] [;] [attach-session] [-t] [=Work]" \
     "-a, running in a pane, outside tmux: its pane, in its tmux session, attached to"
