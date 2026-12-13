@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# upgrade-src.sh -- upgrade FreeBSD from /usr/src
+# upgrade-src -- upgrade FreeBSD from /usr/src
 #
 # Rebuild and install world + kernel from /usr/src, following the
 # canonical sequence of UPDATING (COMMON ITEMS) in a single pass,
@@ -128,11 +128,11 @@
 # Run as root; started by another user, it restarts itself through
 # su(1), which asks for root's password.
 #
-# usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-p] [-R | -M] [-C]
-#                       [-B name|auto [-F]] [-s src.conf] [-m make.conf]
-#                       [-e loader] [-l logfile] [-d] [-r [user@]host]
-#        upgrade-src.sh -K [-F] [-e loader] [-l logfile] [-d]
-#                       [-r [user@]host]
+# usage: upgrade-src [-j njobs] [-b | -N | -E] [-p] [-R | -M] [-C]
+#                    [-B name|auto [-F]] [-s src.conf] [-m make.conf]
+#                    [-e loader] [-l logfile] [-d] [-r [user@]host]
+#        upgrade-src -K [-F] [-e loader] [-l logfile] [-d]
+#                    [-r [user@]host]
 #   -j njobs   parallel make jobs (default: hw.ncpu)
 #   -b         build only: buildworld + buildkernel, then stop;
 #              nothing installed, boot partition untouched
@@ -170,17 +170,17 @@
 #              logs in as user, then su asks root's password there);
 #              -r again re-attaches; paths are the host's
 #   examples:
-#     upgrade-src.sh -p          pull the branch, build, install
-#     upgrade-src.sh -M          to the newest release, a new major too
-#     upgrade-src.sh -C -M       the same, with a pool checkpoint first
-#     upgrade-src.sh -K          once good: keep it, drop the checkpoint
-#     upgrade-src.sh -b -s /etc/src-pi.conf -m /etc/make-pi.conf
-#                                build only, for another configuration;
-#     upgrade-src.sh -N -s /etc/src-pi.conf -m /etc/make-pi.conf
-#                                then install on each target sharing
-#                                /usr/src and /usr/obj, same -s and -m
-#     upgrade-src.sh -E          resume a run stopped in the /etc merge
-#     upgrade-src.sh -r host -p  the same as -p, on host, in tmux
+#     upgrade-src -p          pull the branch, build, install
+#     upgrade-src -M          to the newest release, a new major too
+#     upgrade-src -C -M       the same, with a pool checkpoint first
+#     upgrade-src -K          once good: keep it, drop the checkpoint
+#     upgrade-src -b -s /etc/src-pi.conf -m /etc/make-pi.conf
+#                             build only, for another configuration;
+#     upgrade-src -N -s /etc/src-pi.conf -m /etc/make-pi.conf
+#                             then install on each target sharing
+#                             /usr/src and /usr/obj, same -s and -m
+#     upgrade-src -E          resume a run stopped in the /etc merge
+#     upgrade-src -r host -p  the same as -p, on host, in tmux
 #
 # Options in detail:
 #   -p         pull: after the fetch, fast-forward the /usr/src branch
@@ -571,7 +571,7 @@ fi
 SELF=${UPGRADE_SRC_SELF:-$0}
 unset UPGRADE_SRC_SELF
 
-echo "=== upgrade-src.sh run"
+echo "=== upgrade-src run"
 echo "Started        : $(date '+%Y-%m-%d %H:%M:%S %z')"
 echo "Host           : $(hostname)"
 echo "Kernel         : $(uname -a)"
