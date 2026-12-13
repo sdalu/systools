@@ -494,34 +494,70 @@ is the usual pair: back to it, or start it in tmux. Claude Code's own
 `--tmux` serves only worktrees, and its split panes only teammates of
 one session, so neither fits one session per repository.
 
-Whether a session runs is the lock's to say, never a tmux session's
-name: a name proves nothing, since claude may have exited in it, the
-user may have made one of that name, and `A:b` and `A-b` both map to
-`A-b`. So the lock records the tmux server's socket and the pane, when
+Whether a session runs is the lock's to say, never a tmux name: a name
+proves nothing, since claude may have exited under it and the user may
+have made one like it. So the lock records the tmux server's socket and
+the pane, when
 the session starts in one, and `-a` goes to that pane, asking tmux
 first whether it is still there -- `display-message` on a pane gone
 prints nothing and exits 0, so the answer is its output, not its
 status. A session started with plain `claude` is still seen running, by
 the registry, but has no pane to go to: it is asked about as without
-`-a`. Arguments for claude given with `-a` are refused when it goes to
-a pane, since the session running would never get them.
+`-a`; a pane marked for another session is not taken for this one's.
+Arguments for claude given with `-a` are refused when it goes to a
+pane, since the session running would never get them.
 
-`-t` marks the tmux session it makes, by the option `@claude-session`,
-and starts in a new window of one so marked, which is how a session
-whose claude has exited starts again in its own tmux session. One of
-that name not so marked is refused rather than taken over: it is
-someone else's. The run inside tmux is `claude-session -b` again rather
-than `claude` itself, so that the lock is held where claude runs and
-the inner run asks nothing it could only ask in a pane about to close;
-on a failure that pane waits for Enter. The variables the tool reads go
-with `tmux new-session -e` (or `new-window -e`), because a tmux server
-already running gives a new pane its own environment, not the caller's.
-Once the terminal goes to tmux, the exit status is the tmux client's:
-carrying claude's out through a file is not worth its cost. `-d` keeps
-the terminal out of it, for a script: `-t` without the attach, and a
-window made in an existing tmux session with `-d` too, since one made
-current would take the view of whoever is attached there. It goes only
-with `-t`, and not with `-a`, which is all about going there.
+Every session `-t` starts lives in one tmux session, `claude` unless
+`CLAUDE_SESSION_TMUX` says otherwise, a window per session named after
+it, and each `NAME:LOCAL` a pane beside NAME's, the lead and the
+sessions under its control side by side. One tmux session rather than
+one each makes the status bar, which shows each window's busy or idle
+state, a view of all of them, and `-a` already goes to a pane, wherever
+it is. Windows and panes are found by tmux options, `@claude-window`
+NAME and `@claude-pane` SESSION, never by their names: tmux names are
+neither unique nor safe (it takes `a.b:c` as a session's name, then
+cannot find it by it), and window names change under automatic rename.
+Every command after the making targets the ids the making printed:
+`new-window -d ... \; set-option -w` would mark the current window, not
+the new one. Finding, making and marking run under the lock claims
+take, so two runs make one window, and the run inside, which claims
+there, cannot end before its pane is marked. A window `-t` did not make
+is never split; a `NAME:LOCAL` whose NAME has no window gets one.
+
+Whether a run in a pane has ended is the pane's to say: the run inside
+is `claude-session -b` again, wrapped so that on a failure it marks its
+pane `@claude-exit` before waiting for Enter, which keeps its message on
+screen. A marked pane without that mark is starting or running, and is
+refused rather than started over; with it, `respawn-pane -k` starts it
+again in place, with its marks. tmux's own `remain-on-exit` would say
+the same without the wrapper, but its dead pane shows only "Pane is
+dead", the message scrolled away. NAME's own pane gone while its
+specialised sessions keep its window, NAME comes back before the first
+pane, as the main one of a `main-vertical` layout, 60% wide, made again
+by a `pane-exited` hook when a pane goes: an 80-column window refuses a
+fifth plain split, and a relaid one takes eight.
+
+Windows and panes are made detached and gone to by id, since making one
+current, or selecting it, moves the view of every terminal attached to
+that tmux session. Outside tmux, a terminal attaches a view of its own,
+a session grouped with `claude` that tmux destroys when the terminal
+leaves it, so two terminals can show two sessions; inside, the client
+switches to the pane. A view's name is tmux's choice, so nothing takes
+a session's name from a pane.
+
+The run inside tmux is `claude-session -b` rather than `claude` itself,
+so that the lock is held where claude runs and the inner run asks
+nothing it could only ask in a pane about to close. The variables the
+tool reads go with `tmux -e`, because a tmux server already running
+gives a new pane its own environment, not the caller's. Once the
+terminal goes to tmux, the exit status is the tmux client's: carrying
+claude's out through a file is not worth its cost. `-d` keeps the
+terminal out of it, for a script. It goes only with `-t`, and not with
+`-a`, which is all about going there; with `-m` as well, every operand
+is a session, a `:LOCAL` one of the name before it, each started by a
+run of its own, so that one that fails stops none of the others and
+the status is the first failure's. `-m` wants `-dt`: several sessions
+cannot all be gone to.
 
 `-l` adds what Claude Code's registry says a session running is doing,
 its `status` as written there (`busy`, `idle` and `shell` seen so far),
@@ -532,7 +568,7 @@ Claude Code's would fall outside of.
 a question answered would print a command for a choice never made.
 Under `-t` it prints the tmux commands and then the claude command the
 run inside would run. `-l` runs nothing, so the options that change a
-run (`-a`, `-b`, `-d`, `-F`, `-N`, `-n`, `-t`) are refused beside it rather than ignored,
+run (`-a`, `-b`, `-d`, `-F`, `-m`, `-N`, `-n`, `-t`) are refused beside it rather than ignored,
 and a table `-f` names must be there, where the default one may not be
 yet: a mistyped path would otherwise read as an empty table.
 

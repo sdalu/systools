@@ -16,6 +16,12 @@
 .Fl -
 .Op Ar claude-arg ...
 .Nm
+.Fl m
+.Fl dt
+.Op Fl bFNn
+.Op Fl f Ar table
+.Ar spec ...
+.Nm
 .Fl l
 .Op Fl f Ar table
 .Nm
@@ -250,14 +256,17 @@ are left as they are.
 .It Fl a
 When the session is running in a
 .Xr tmux 1
-pane, go to that pane: attach to its tmux session, or switch to it from
-inside tmux, the pane's window and the pane made current.
+pane, go to that pane: from outside tmux, attach a view of its own, a
+tmux session grouped with the pane's, made current there, and gone when
+the terminal leaves it, so that each terminal keeps its own current
+window; from inside, switch to the pane.
 The pane is the one the lock recorded when
 .Nm
 started the session there, with or without
 .Fl t ;
 a session running elsewhere, or started some other way, is asked about
-as without the option, the message saying it is in no pane to go to.
+as without the option, the message saying it is in no pane to go to,
+and so is one whose pane is marked for another session.
 Arguments for
 .Ic claude
 are refused there, since a session running already would not get them.
@@ -274,9 +283,8 @@ for a name found within one other, the message names it.
 .It Fl d
 With
 .Fl t ,
-start the session in tmux without going there: neither attach nor
-switch, and, in a tmux session already made for it, leave the current
-window as it is.
+start the session in tmux without going there: nothing is attached or
+switched to, and no terminal's current window moves.
 For a script, with
 .Fl b .
 Refused without
@@ -320,6 +328,22 @@ when it says
 .Ql new ,
 or
 .Ql no such directory .
+.It Fl m
+With
+.Fl dt ,
+start several sessions, every operand one, each by a run of
+.Nm
+of its own, with
+.Fl b :
+a
+.Ar :local
+is one of the name before it, so that
+.Ql -m -dt Immo :web :pasteur
+starts Immo, Immo:web and Immo:pasteur, one window.
+There are no arguments for
+.Ic claude .
+Every one is tried; those not started are named at the end, and the
+status is the first failure's.
 .It Fl N
 Start a new conversation rather than resume the newest so titled; being
 then the newest itself, it is the one resumed next.
@@ -344,31 +368,43 @@ command the run inside tmux would run.
 .It Fl t
 Start the session in
 .Xr tmux 1 ,
-in a tmux session of the same name,
-.Ql \&:
-and
-.Ql \&.
-turned into
-.Ql -
-and
-.Ql _ ,
-which tmux refuses in a name.
-When there is none, it is made, in the session's directory, and marked
-as made for the session, by its option
-.Ql @claude-session ;
-when there is one so marked, the session starts in a new window of it,
-as when
-.Ic claude
-has exited there.
-A tmux session of that name not so marked is refused, and left alone.
-Either way
+in the tmux session
+.Ev CLAUDE_SESSION_TMUX ,
+made when it is not there: a session
+.Ar name
+in a window of its own, named
+.Ar name ,
+as its main pane, and each
+.Ar name : Ns Ar local
+in a pane beside it, the panes laid out
+.Ql main-vertical ,
+the main one 60% wide, again whenever one closes.
+Windows and panes are found by tmux options, never by their names: the
+window by
+.Ql @claude-window ,
+its session's name, and a pane by
+.Ql @claude-pane ,
+the whole session name.
+A pane whose run has ended is started again in place, and a window kept
+by specialised sessions gets its session back as its main pane.
+A
+.Ar name : Ns Ar local
+whose
+.Ar name
+has no window gets one, holding the specialised session alone; a window
+.Nm
+did not make is never split.
+Windows and panes are made without moving any terminal's view, then
+gone to as with
+.Fl a .
 .Nm
 runs there again, with
 .Fl b
-and on the session, so that the lock is held inside, and the terminal
-attaches to it, or, from inside tmux, switches to it.
+and on the session, so that the lock is held inside.
 It only starts: a session already running is asked about as without the
-option, and a specialised session answered for starts in tmux.
+option, a specialised session answered for starting in tmux, and one
+whose pane is marked but whose run has not ended is taken for starting,
+and refused.
 With
 .Fl a
 as well, a session running in a pane is gone to instead.
@@ -378,10 +414,11 @@ reads, and
 .Ev PATH ,
 are passed with
 .Ql tmux -e ,
-since a tmux server already running does not give a new session the
+since a tmux server already running does not give a new pane the
 caller's environment.
-When the run inside fails, its pane waits for Enter before it closes,
-so that its message can be read.
+When the run inside fails, its pane is marked as ended,
+.Ql @claude-exit ,
+and waits for Enter before it closes, so that its message can be read.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width CLAUDE_CONFIG_DIR
@@ -409,6 +446,16 @@ a leading
 .Ql ~
 stands for
 .Ev HOME .
+.It Ev CLAUDE_SESSION_TMUX
+The tmux session
+.Fl t
+starts the sessions in, a window each, instead of
+.Ql claude ;
+a name with
+.Ql \&:
+or
+.Ql \&.
+is refused, since tmux takes it, then cannot find it.
 .It Ev CLAUDE_SESSIONS
 The table, instead of
 .Pa ${XDG_CONFIG_HOME:-~/.config}/claude-sessions .
@@ -441,8 +488,9 @@ that of the tmux client, not that of
 .Fl a
 or
 .Fl t ,
-when a tmux session of the name is not one made for the session,
-when the table cannot be read or is malformed, or one named by
+or
+.Ev CLAUDE_SESSION_TMUX
+is malformed, when the table cannot be read or is malformed, or one named by
 .Fl f
 is not there, the session is unknown,
 cannot be inferred, is inferred for two directories under the roots, or
@@ -459,7 +507,7 @@ given with
 .Fl a
 when it would go to a pane;
 3 when the session is already running, and no specialised session is
-started instead;
+started instead, or is starting in a tmux pane;
 4 when the name is not exact: found only within the name of one session
 and not confirmed, or within those of several.
 .Sh EXAMPLES
@@ -501,6 +549,11 @@ $ claude-session -a ThermidorPlanner
 From a script, in tmux, without going there:
 .Bd -literal -offset indent
 $ claude-session -bdt ThermidorPlanner
+.Ed
+.Pp
+A set at once, one window, Immo the main pane:
+.Bd -literal -offset indent
+$ claude-session -m -dt Immo :web :pasteur
 .Ed
 .Pp
 A second session in a repository whose session is running, without the
