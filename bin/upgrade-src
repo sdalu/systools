@@ -117,11 +117,18 @@
 # firmware's menu for that boot, but a file picked there gets no
 # rootdev: after a fallback it boots the default boot environment.
 #
+# With -C, the root pool is checkpointed just before the first install
+# step (with -B, before the boot environment is made): "Rewind ZFS
+# Checkpoint" in the boot menu then takes the whole pool back to it,
+# losing what was written since, /home included.  A pool holds one
+# checkpoint, so a run finding one stops before the build; -K
+# discards it, whoever took it, after asking.
+#
 # Run inside screen/tmux: buildworld takes hours on small machines.
 # Run as root; started by another user, it restarts itself through
 # su(1), which asks for root's password.
 #
-# usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-p] [-R | -M]
+# usage: upgrade-src.sh [-j njobs] [-b | -N | -E] [-p] [-R | -M] [-C]
 #                       [-B name|auto [-F]] [-s src.conf] [-m make.conf]
 #                       [-e loader] [-l logfile] [-d] [-r [user@]host]
 #        upgrade-src.sh -K [-F] [-e loader] [-l logfile] [-d]
@@ -146,8 +153,11 @@
 #              EFI/freebsd/loader-name.efi (boots name only that once)
 #   -F         with -B: a firmware entry booting name with that loader,
 #              as BootNext (efibootmgr only with -F); with -K: remove it
-#   -K         from inside a -B boot environment: make it the default,
-#              its loader the default one, drop the one-time loader
+#   -C         checkpoint the root pool before installing ("Rewind ZFS
+#              Checkpoint" in the boot menu); stops if it has one
+#   -K         keep the upgrade: in a -B boot environment make it the
+#              default, its loader the default one; discard the pool's
+#              checkpoint, whoever took it (asked)
 #   -s file    build and install with this src.conf (SRCCONF)
 #   -m file    build and install with this make.conf; KERNCONF from it
 #   -e loader  also update this EFI loader, relative to the boot
@@ -162,7 +172,8 @@
 #   examples:
 #     upgrade-src.sh -p          pull the branch, build, install
 #     upgrade-src.sh -M          to the newest release, a new major too
-#     upgrade-src.sh -K          in the new boot env., once good: keep it
+#     upgrade-src.sh -C -M       the same, with a pool checkpoint first
+#     upgrade-src.sh -K          once good: keep it, drop the checkpoint
 #     upgrade-src.sh -b -s /etc/src-pi.conf -m /etc/make-pi.conf
 #                                build only, for another configuration;
 #     upgrade-src.sh -N -s /etc/src-pi.conf -m /etc/make-pi.conf
@@ -280,6 +291,7 @@ BE_NAME=
 KEEP=no
 KEEP_BE=
 FIRMWARE=no
+CHECKPOINT=no
 ARGS="$*"
 
 help() { sed -n '/^# usage:/,/^#$/s/^# \{0,1\}//p' "$0"; }
@@ -287,12 +299,13 @@ usage() { help >&2; exit 2; }
 # asked for: stdout and success; a wrong option goes through usage
 case "${1:-}" in --help|-h) help; exit 0 ;; esac
 
-while getopts B:bdEe:FKj:l:MNm:pRr:s:h opt; do
+while getopts B:bCdEe:FKj:l:MNm:pRr:s:h opt; do
 	case "$opt" in
 	# an empty name would read as the option not given
 	B) BE_NAME=$OPTARG; [ -n "$BE_NAME" ] || usage ;;
 	K) KEEP=yes ;;
 	F) FIRMWARE=yes ;;
+	C) CHECKPOINT=yes ;;
 	b) BUILD_ONLY=yes ;;
 	d) DEBUG=yes ;;
 	p) PULL=yes ;;
@@ -330,6 +343,10 @@ done
     || [ -n "$OPT_SRCCONF" ] || [ -n "$OPT_MAKECONF" ] \
     || [ -n "$OPT_NJOBS" ]; } && usage
 [ "$FIRMWARE" = yes ] && [ -z "$BE_NAME" ] && [ "$KEEP" = no ] && usage
+# -C guards an install: -b installs nothing, -E resumes one already
+# made, and -K discards the checkpoint
+[ "$CHECKPOINT" = yes ] && { [ "$BUILD_ONLY" = yes ] \
+    || [ "$RESUME_ETC" = yes ] || [ "$KEEP" = yes ]; } && usage
 # -B's name reaches bectl, a FAT file name and a firmware label (no
 # space: efibootmgr's listing splits on it)
 case "$BE_NAME" in -*|*[!A-Za-z0-9._-]*) usage ;; esac
@@ -447,6 +464,7 @@ if [ -n "$REMOTE" ]; then
 	[ -n "$BE_NAME" ] && _rcmd="$_rcmd -B $BE_NAME"
 	[ "$KEEP" = yes ] && _rcmd="$_rcmd -K"
 	[ "$FIRMWARE" = yes ] && _rcmd="$_rcmd -F"
+	[ "$CHECKPOINT" = yes ] && _rcmd="$_rcmd -C"
 	if [ "$RESUME_ETC" = yes ]; then
 		_rcmd="$_rcmd -E"
 	elif [ "$SKIP_BUILD" = yes ]; then
@@ -568,6 +586,10 @@ BOOTFS_RO=no
 # set for the next boot; BEMNT while it is mounted there
 BE_MADE=no
 BEMNT=
+# -C: CP_POOL is the root pool, CP_TAKEN=yes once this run
+# checkpointed it
+CP_POOL=
+CP_TAKEN=no
 
 # $? is taken first: the echo after it would reset it to 0
 on_exit() {
@@ -583,6 +605,11 @@ on_exit() {
 	if [ -n "$BEMNT" ]; then
 		echo "--> Unmounting boot environment $BE_NAME" >&2
 		bectl umount "$BE_NAME" && rmdir "$BEMNT"
+	fi
+	if [ "$CP_TAKEN" = yes ] && [ "$_rc" -ne 0 ]; then
+		echo "--> The checkpoint of $CP_POOL taken by this run stays:" \
+		     "\"Rewind ZFS Checkpoint\" in the boot menu goes back" \
+		     "to it; zpool checkpoint -d $CP_POOL discards it" >&2
 	fi
 	if [ "$BE_MADE" = yes ]; then
 		echo "--> Boot environment $BE_NAME is left as it is, never" \
@@ -1295,29 +1322,90 @@ fw_bootnext() {
 	say "Boot$_num ($_label) is the firmware's next boot (BootNext)"
 }
 
+# ---------------------------------------------------- checkpoint (-C, -K)
+
+# The pool holding /; false off ZFS
+root_pool() {
+	local _src
+	_src=$(mount -p | awk '$2 == "/" { print $1; exit }')
+	case "$_src" in
+	''|/dev/*) return 1 ;;
+	esac
+	echo "${_src%%/*}"
+}
+
+# True when pool $1 has a checkpoint: zpool's checkpoint property is
+# its size then, "-" without one
+pool_has_checkpoint() {
+	case "$(zpool get -H -o value checkpoint "$1" 2>/dev/null)" in
+	''|-) return 1 ;;
+	esac
+}
+
+# The checkpoint line of zpool status (when made, what it holds)
+pool_checkpoint_line() {
+	zpool status "$1" 2>/dev/null | sed -n 's/^ *checkpoint: */    /p'
+}
+
+# -C: the root pool's checkpoint, taken just before the first install
+# step.  A pool holds one: one appearing during the build stops the run
+# rather than be discarded.
+take_checkpoint() {
+	log "Checkpoint of $CP_POOL (-C)"
+	if pool_has_checkpoint "$CP_POOL"; then
+		pool_checkpoint_line "$CP_POOL" >&2
+		die "$CP_POOL has a checkpoint already (made during the build?)"
+	fi
+	run zpool checkpoint "$CP_POOL"
+	CP_TAKEN=yes
+	pool_checkpoint_line "$CP_POOL"
+}
+
+# What a -C run says at its end
+checkpoint_epilogue() {
+	[ "$CP_TAKEN" = yes ] || return 0
+	cat <<-EOF
+	Rewind point: the checkpoint of $CP_POOL.  "Rewind ZFS Checkpoint"
+	in the boot menu goes back to it, losing everything written to
+	$CP_POOL since, /home included.  While it exists zpool remove,
+	attach, detach and split are refused, and it holds on to space:
+	once things look good, $SELF -K discards it.
+	EOF
+}
+
 # ------------------------------------------------------------- keep (-K)
 
-# -K: the running boot environment -- the one a -B run made, booted
-# and found good -- becomes the default, and its loader the boot
-# partition's default one, with the checks and questions of a normal
-# run.  It names none: kept from inside, it cannot be one untried,
-# which would leave no fallback.  Run again, it only redoes the loader
-# and the cleanup.
+# -K keeps the upgrade.  The running boot environment -- the one a -B
+# run made, booted and found good -- becomes the default, and its
+# loader the boot partition's default one, with the checks and
+# questions of a normal run.  It names none: kept from inside, it
+# cannot be one untried, which would leave no fallback.  Then the root
+# pool's checkpoint, a -C run's rewind point, is discarded (asked).
+# Run again, it only redoes what is left.
 if [ "$KEEP" = yes ]; then
-	be_usable || die "no ZFS boot environments here (bectl list fails)"
-	KEEP_BE=$(be_running)
-	[ -n "$KEEP_BE" ] || die "cannot tell the running boot environment"
-	log "Keeping boot environment $KEEP_BE (-K)"
-	if be_is_default "$KEEP_BE"; then
+	log "Keeping the upgrade (-K)"
+	KEEP_BE=
+	if be_usable; then
+		KEEP_BE=$(be_running)
+		[ -n "$KEEP_BE" ] \
+		    || die "cannot tell the running boot environment"
+	else
+		say "No ZFS boot environments here: none to make the default"
+	fi
+	if [ -z "$KEEP_BE" ]; then
+		:
+	elif be_is_default "$KEEP_BE"; then
 		say "$KEEP_BE is the default boot environment already"
 	else
 		ask "Make $KEEP_BE, the running boot environment, the default?" \
 		    || exit 0
 		run bectl activate "$KEEP_BE"
 	fi
-	offer_root_esp
+	[ -n "$KEEP_BE" ] && offer_root_esp
 	_once=
-	if [ -n "$BOOTFS" ]; then
+	if [ -z "$KEEP_BE" ]; then
+		:
+	elif [ -n "$BOOTFS" ]; then
 		ensure_bootfs
 		_once=$BOOTFS/$(once_loader "$KEEP_BE")
 		if ask "Make $KEEP_BE's loader the default one on $BOOTFS?"
@@ -1331,7 +1419,7 @@ if [ "$KEEP" = yes ]; then
 	else
 		echo "WARNING: no boot partition: the loader is left as it is" >&2
 	fi
-	if [ "$FIRMWARE" = yes ]; then
+	if [ "$FIRMWARE" = yes ] && [ -n "$KEEP_BE" ]; then
 		for _n in $(fw_entries "$(fw_label "$KEEP_BE")"); do
 			say "Removing the firmware entry Boot$_n"
 			run efibootmgr -B -b "$_n"
@@ -1344,12 +1432,26 @@ if [ "$KEEP" = yes ]; then
 		say "Removing $_once, the one-time loader"
 		run rm -f "$_once"
 	fi
+	if _pool=$(root_pool) && pool_has_checkpoint "$_pool"; then
+		echo "Checkpoint of $_pool:"
+		pool_checkpoint_line "$_pool"
+		echo "WARNING: a pool has a single checkpoint: discarding it" \
+		     "removes this one whoever took it, a -C run of this" \
+		     "script or anyone else." >&2
+		if ask "Discard the checkpoint of $_pool?"; then
+			run zpool checkpoint -d "$_pool"
+		else
+			say "Checkpoint of $_pool kept"
+		fi
+	fi
 	log "Done"
+	[ -n "$KEEP_BE" ] && cat <<-EOF
+	$KEEP_BE is the default boot environment; the previous one
+	stays as a fallback (bectl list; bectl destroy it when done).
+	EOF
 	# -K cannot know the build's -s/-m, which delete-old-libs must
 	# read too: the -B run printed the command with them
 	cat <<-EOF
-	$KEEP_BE is the default boot environment; the previous one
-	stays as a fallback (bectl list; bectl destroy it when done).
 	After things look good:
 	  cd $SRCDIR && make delete-old-libs
 	  (with SRCCONF=/__MAKE_CONF= as the build used them, as the -B
@@ -1582,6 +1684,17 @@ if [ "$SKIP_BUILD" = no ]; then
 	src_sync
 fi
 
+# -C: a pool holds a single checkpoint, so one already there stops the
+# run before the build rather than be discarded or relied on
+if [ "$CHECKPOINT" = yes ]; then
+	CP_POOL=$(root_pool) || die "-C: / is not on a ZFS pool"
+	if pool_has_checkpoint "$CP_POOL"; then
+		pool_checkpoint_line "$CP_POOL" >&2
+		die "-C: $CP_POOL has a checkpoint already: discard it" \
+		    "(zpool checkpoint -d $CP_POOL) or run without -C"
+	fi
+fi
+
 # -B: settled before the build, on the tree as it will be built: a
 # name taken, or no boot environments, must not surface hours later
 if [ -n "$BE_NAME" ]; then
@@ -1630,6 +1743,9 @@ esac
 if [ -n "$BE_NAME" ]; then
 	echo "Install into   : new boot environment $BE_NAME, booted once" \
 	     "(-B)$([ "$FIRMWARE" = yes ] && echo ", own loader as BootNext (-F)")"
+fi
+if [ "$CHECKPOINT" = yes ]; then
+	echo "Checkpoint     : $CP_POOL, before the first install (-C)"
 fi
 echo "Make jobs      : -j$NJOBS"
 # what make will read: -s/-m, or a value already in the environment
@@ -1903,6 +2019,7 @@ fi
 if [ -n "$BE_NAME" ]; then
 	log "Installation into the new boot environment $BE_NAME (-B)"
 	ask "Create boot environment $BE_NAME and install into it?" || exit 0
+	[ "$CHECKPOINT" = no ] || take_checkpoint
 	run bectl create "$BE_NAME"
 	BE_MADE=yes
 	_mnt=$(mktemp -d /var/tmp/upgrade-src.be.XXXXXX) || die "mktemp failed"
@@ -2013,6 +2130,7 @@ if [ -n "$BE_NAME" ]; then
 	  3. once kept and things look good, with this build's settings:
 	       cd $SRCDIR && ${MAKE_ENV}make delete-old-libs
 	EOF
+	checkpoint_epilogue
 	exit 0
 fi
 
@@ -2029,9 +2147,12 @@ if [ "$RESUME_ETC" = yes ]; then
 fi
 
 # The rollback point is offered before the install questions: it must
-# hold the system as no install step has touched it yet.
+# hold the system as no install step has touched it yet.  With -C the
+# pool's checkpoint is that point, and no boot environment is offered.
 if [ "$RESUME_ETC" = yes ]; then
 	:
+elif [ "$CHECKPOINT" = yes ]; then
+	take_checkpoint
 elif command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
 	log "Boot environment"
 	_be="$(uname -r)-pre-upgrade-$(date +%Y%m%d)"
@@ -2139,7 +2260,9 @@ if [ "$KERNEL_INSTALLED" = yes ] || [ "$WORLD_INSTALLED" = yes ]; then
 	       cd $SRCDIR && ${MAKE_ENV}make delete-old-libs
 	     (may require rebuilding/reinstalling old 3rd-party packages first)
 	EOF
+	checkpoint_epilogue
 else
+	checkpoint_epilogue
 	_resume="$SELF -N"
 	[ -n "$OPT_SRCCONF" ] && _resume="$_resume -s $SRCCONF"
 	[ -n "$OPT_MAKECONF" ] && _resume="$_resume -m $__MAKE_CONF"
