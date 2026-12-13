@@ -174,7 +174,7 @@ check_in "$last" "tmux new-session -s upgrade-src" "-r: in tmux"
 check_in "$last" "-M -C -s" "-r: -M and -C passed on"
 check_in "$last" "/etc/src-pi.conf" "-r: -s passed on"
 check_not_in "$last" " -r " "-r: not passed on"
-check_eq "$(touched | grep -c su)" 0 "-r: no su on this side"
+check_eq "$(cat -- "$SU_ARGV")" "" "-r: no su on this side"
 
 reset
 run upgrade-src -r host -b < /dev/null
