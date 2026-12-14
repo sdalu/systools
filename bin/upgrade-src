@@ -292,7 +292,6 @@ KEEP=no
 KEEP_BE=
 FIRMWARE=no
 CHECKPOINT=no
-ARGS="$*"
 
 help() { sed -n '/^# usage:/,/^#$/s/^# \{0,1\}//p' "$0"; }
 usage() { help >&2; exit 2; }
@@ -301,6 +300,8 @@ case "${1:-}" in --help|-h) help; exit 0 ;; esac
 
 while getopts B:bCdEe:FKj:l:MNm:pRr:s:h opt; do
 	case "$opt" in
+	# asked for after other options too: stdout and success
+	h) help; exit 0 ;;
 	# an empty name would read as the option not given
 	B) BE_NAME=$OPTARG; [ -n "$BE_NAME" ] || usage ;;
 	K) KEEP=yes ;;
@@ -374,6 +375,19 @@ ask()  {	# ask "question" [default_no]
 }
 # $1 as one single-quoted word for sh
 shquote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# $1 as one word for sh, in a command printed for the user: as it is
+# when nothing in it is special to a shell, else single-quoted
+shword() {
+	case "$1" in
+	''|*[!A-Za-z0-9_./:=@%+,-]*) shquote "$1" ;;
+	*) printf '%s' "$1" ;;
+	esac
+}
+# The command line, each argument a word a shell reads back as given
+ARGS=
+for _a in "$@"; do
+	ARGS="$ARGS $(shword "$_a")"
+done
 
 # The terminal's title names the run while it goes: the old title is
 # pushed on xterm's title stack (CSI 22 t) and popped back on exit
@@ -578,7 +592,7 @@ echo "=== upgrade-src run"
 echo "Started        : $(date '+%Y-%m-%d %H:%M:%S %z')"
 echo "Host           : $(hostname)"
 echo "Kernel         : $(uname -a)"
-echo "Command        : $SELF $ARGS"
+echo "Command        : $(shword "$SELF")$ARGS"
 echo "Log            : $UPGRADE_SRC_LOG"
 # What on_exit undoes, set while it holds: TMPMNT, a secondary boot
 # partition mounted on a temporary directory; BOOTFS_RO=yes, the boot
@@ -659,8 +673,17 @@ fi
 
 # The same settings, as a prefix for a command the user runs later
 MAKE_ENV=
-[ -n "${SRCCONF:-}" ] && MAKE_ENV="SRCCONF=$SRCCONF "
-[ -n "${__MAKE_CONF:-}" ] && MAKE_ENV="${MAKE_ENV}__MAKE_CONF=$__MAKE_CONF "
+[ -n "${SRCCONF:-}" ] && MAKE_ENV="SRCCONF=$(shword "$SRCCONF") "
+[ -n "${__MAKE_CONF:-}" ] \
+    && MAKE_ENV="${MAKE_ENV}__MAKE_CONF=$(shword "$__MAKE_CONF") "
+
+# The command installing this build later: -N, with the build's -s and -m
+install_cmd() {
+	printf '%s -N' "$(shword "$SELF")"
+	[ -z "$OPT_SRCCONF" ] || printf ' -s %s' "$(shword "$SRCCONF")"
+	[ -z "$OPT_MAKECONF" ] || printf ' -m %s' "$(shword "$__MAKE_CONF")"
+	printf '\n'
+}
 
 # ---------------------------------------------------------------- boot setup
 
@@ -2001,12 +2024,9 @@ else
 fi
 
 if [ "$BUILD_ONLY" = yes ]; then
-	_install="$SELF -N"
-	[ -n "$OPT_SRCCONF" ] && _install="$_install -s $SRCCONF"
-	[ -n "$OPT_MAKECONF" ] && _install="$_install -m $__MAKE_CONF"
 	log "Done (build only)"
 	echo "Install on each target, with $SRCDIR and /usr/obj mounted at"
-	echo "the same paths:  $_install"
+	echo "the same paths:  $(install_cmd)"
 	exit 0
 fi
 
@@ -2266,8 +2286,6 @@ if [ "$KERNEL_INSTALLED" = yes ] || [ "$WORLD_INSTALLED" = yes ]; then
 	checkpoint_epilogue
 else
 	checkpoint_epilogue
-	_resume="$SELF -N"
-	[ -n "$OPT_SRCCONF" ] && _resume="$_resume -s $SRCCONF"
-	[ -n "$OPT_MAKECONF" ] && _resume="$_resume -m $__MAKE_CONF"
-	echo "Nothing was installed; /usr/obj is ready for a later '$_resume' run."
+	echo "Nothing was installed; /usr/obj is ready for a later run of:"
+	echo "  $(install_cmd)"
 fi

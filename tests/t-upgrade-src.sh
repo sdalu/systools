@@ -213,4 +213,36 @@ check_rc 1 "-r, a ! in a value: exit 1"
 check_in "$err" "through csh" "-r, a ! in a value: said so"
 check_eq "$(touched)" "" "-r, a ! in a value: nothing run"
 
+# -h after another option: the help too, as asked for
+reset
+run upgrade-src -p -h
+check_rc 0 "-h after an option: exit 0"
+check_in "$out" "usage: upgrade-src [-j njobs]" \
+    "-h after an option: the usage on stdout"
+check_eq "$(touched)" "" "-h after an option: nothing asked of anyone"
+
+# install_cmd, the -N command printed for the user to run, taken out of
+# the script with shword and shquote: no run gets that far as a user.
+# Read back by a shell, its words are the paths as given.
+sed -n '/^shquote() {/p; /^shword() {/,/^}/p; /^install_cmd() {/,/^}/p' \
+    "$script" > "$tmp/words.sh"
+cat > "$tmp/words.drv" << 'EOF'
+. "$1/words.sh"
+SELF=$2 OPT_SRCCONF=$3 SRCCONF=$3 OPT_MAKECONF=$4 __MAKE_CONF=$4
+install_cmd
+EOF
+# printed SELF SRCCONF MAKECONF — install_cmd's line; sets out
+printed() {
+    out=$($SH "$tmp/words.drv" "$tmp" "$1" "$2" "$3")
+}
+printed /root/upgrade-src "" ""
+check_eq "$out" "/root/upgrade-src -N" "install_cmd: no -s, no -m"
+printed /root/upgrade-src /etc/src-pi.conf /etc/make-pi.conf
+check_eq "$out" "/root/upgrade-src -N -s /etc/src-pi.conf -m /etc/make-pi.conf" \
+    "install_cmd: plain paths as they are"
+printed "/root/my tools/upgrade-src" "/etc/src pi.conf" "/etc/it's.conf"
+eval "set -- $out"
+check_eq "$#|${1-}|${4-}|${6-}" "6|/root/my tools/upgrade-src|/etc/src pi.conf|/etc/it's.conf" \
+    "install_cmd: a space, a quote: read back as given"
+
 finish
