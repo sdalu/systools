@@ -45,6 +45,19 @@ only.
 A run goes through these steps:
 .Bl -tag -width "installworld"
 .It preflight
+Offer to mount each
+.Xr fstab 5
+entry for
+.Pa /usr/src ,
+or for
+.Pa /usr/obj
+or below it, that is not mounted,
+.Cm noauto
+ones included
+.Pf ( Fl K :
+.Pa /usr/src
+only); what is mounted stays mounted, and is named in the summary
+printed on exit.
 With
 .Fl R
 or
@@ -71,6 +84,13 @@ rollback point, before any install question.
 .It installkernel
 The old kernel goes to
 .Pa /boot/kernel.old .
+When
+.Pa /boot/ Ns Ar INSTKERNNAME Ns Pa /kernel
+already carries the built kernel's version line, running or not
+booted yet, the question becomes whether to install it again, the
+default being no.
+The installed world is not checked.
+The summary printed on exit says what came of the kernel.
 .It installworld
 .Ql etcupdate -p ,
 .Cm installworld ,
@@ -108,6 +128,13 @@ in effect, and
 A build during which they change stops before it finishes, and a
 .Fl N
 run stops when any of them differs from what was built.
+A
+.Pa src.conf
+or
+.Pa make.conf
+differs by its contents, not by its path: an identical copy under
+another name is accepted, and one with other contents is refused with
+the path the build read.
 .Ss The EFI loader
 Each loader file of the boot partition
 .Pf ( Pa EFI/BOOT/boot Ns Ar arch Ns Pa .efi ,
@@ -361,7 +388,8 @@ reach every
 .Xr make 1
 the script runs, through the environment; a
 .Fl N
-run must be given the ones the build used.
+run must be given files with the contents the build used, under any
+name.
 Progress and warnings go to stderr, the run's facts and results to
 stdout.
 .Sh ENVIRONMENT
@@ -423,6 +451,7 @@ $ upgrade-src -r admin@host -B auto
 .Ed
 .Sh SEE ALSO
 .Xr tmux 1 ,
+.Xr fstab 5 ,
 .Xr build 7 ,
 .Xr bectl 8 ,
 .Xr efibootmgr 8 ,

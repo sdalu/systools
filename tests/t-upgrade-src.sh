@@ -1,7 +1,10 @@
 #!/bin/sh
 # upgrade-src: the usage, every refusal of the option checks, the -l
 # guard, the hand-off to su with its arguments intact, and -r: the
-# command passed to the host, re-attaching, and its refusals.
+# command passed to the host, re-attaching, and its refusals; and
+# same_state, the comparison of a build's stamp, unmounted_trees, the
+# fstab entries offered for mounting, and kernel_ident, a kernel's
+# version line, each on its own.
 #
 # Every run is as a user other than root (ID_U), so the script never
 # goes past su, which is a stand-in: nothing is built, installed,
@@ -212,6 +215,110 @@ run upgrade-src -r host -s 'a!b' < /dev/null
 check_rc 1 "-r, a ! in a value: exit 1"
 check_in "$err" "through csh" "-r, a ! in a value: said so"
 check_eq "$(touched)" "" "-r, a ! in a value: nothing run"
+
+# same_state, the -N check of the build's stamp, taken out of the
+# script: no run gets that far as a user.  A src.conf or make.conf is
+# compared by its contents (the hash, last field), not its path.
+sed -n '/^same_state() {/,/^}/p' "$script" > "$tmp/same_state.sh"
+cat > "$tmp/same_state.drv" << 'EOF'
+die() { echo "ERROR: $*" >&2; exit 1; }
+. "$1/same_state.sh"
+same_state "$(cat "$1/build")" "$(cat "$1/now")" '^$'
+EOF
+# compare BUILD NOW — the two states, one | between lines; sets rc,
+# out and err as run does
+compare() {
+    printf '%s\n' "$1" | tr '|' '\n' > "$tmp/build"
+    printf '%s\n' "$2" | tr '|' '\n' > "$tmp/now"
+    rc=0
+    # shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+    $SH "$tmp/same_state.drv" "$tmp" > "$tmp/out" 2> "$tmp/err" || rc=$?
+    out=$(cat "$tmp/out")
+    err=$(cat "$tmp/err")
+}
+base='commit c1|changes h1'
+compare "$base|SRCCONF /etc/src.bhyve.conf aaa|__MAKE_CONF /etc/make.bhyve.conf bbb|KERNCONF BHYVE" \
+    "$base|SRCCONF /etc/src.conf aaa|__MAKE_CONF /etc/make.conf bbb|KERNCONF BHYVE"
+check_rc 0 "stamp: same contents under other paths, accepted"
+check_eq "$err" "" "stamp: same contents, nothing said"
+
+compare "$base|SRCCONF /etc/src.bhyve.conf absent|KERNCONF GENERIC" \
+    "$base|SRCCONF /etc/src.conf absent|KERNCONF GENERIC"
+check_rc 0 "stamp: absent at both, accepted"
+
+compare "$base|SRCCONF /etc/my src.conf aaa|__MAKE_CONF /etc/make.conf bbb|KERNCONF BHYVE" \
+    "$base|SRCCONF /etc/src.conf ccc|__MAKE_CONF /etc/make.conf bbb|KERNCONF BHYVE"
+check_rc 1 "stamp: other contents, refused"
+check_in "$err" "SRCCONF: the build read /etc/my src.conf" \
+    "stamp: other contents, the build's path said, spaces kept"
+check_in "$err" "-SRCCONF /etc/my src.conf aaa" "stamp: the build's line in the diff"
+check_not_in "$err" "__MAKE_CONF: the build read" \
+    "stamp: the matching make.conf not reported"
+check_not_in "$err" "+__MAKE_CONF" "stamp: the matching make.conf not a diff line"
+
+compare "$base|SRCCONF /etc/src.conf aaa|KERNCONF BHYVE" \
+    "$base|SRCCONF /etc/src.conf aaa|KERNCONF GENERIC"
+check_rc 1 "stamp: another KERNCONF, refused"
+
+compare "$base|SRCCONF /etc/src.conf aaa|KERNCONF BHYVE" \
+    "commit c2|changes h1|SRCCONF /etc/src.conf aaa|KERNCONF BHYVE"
+check_rc 1 "stamp: another commit, refused"
+
+# unmounted_trees, the fstab entries of the trees offered for mounting,
+# taken out of the script; mount -p is a function reading a file
+sed -n '/^unmounted_trees() {/,/^}/p' "$script" \
+    | sed "s|/etc/fstab|$tmp/fstab|" > "$tmp/unmounted_trees.sh"
+cat > "$tmp/unmounted_trees.drv" << 'EOF'
+SRCDIR=/usr/src
+dir=$1
+mount() { cat "$dir/mount-p"; }
+. "$dir/unmounted_trees.sh"
+unmounted_trees "$2"
+EOF
+cat > "$tmp/fstab" << 'EOF'
+# nas:/export/old /usr/src nfs ro 0 0
+/dev/ada0p2 / ufs rw 1 1
+nas:/export/src /usr/src nfs ro,noauto 0 0
+nas:/export/o2 /usr/obj/usr/src nfs ro 0 0
+nas:/export/obj /usr/obj nfs ro,noauto 0 0
+nas:/export/objx /usr/objx nfs ro 0 0
+nas:/export/data /mnt/data nfs ro 0 0
+EOF
+# trees MOUNTED OBJ — the entries offered when MOUNTED is mount -p's
+# output; sets rc, out and err as run does
+trees() {
+    printf '%s\n' "$1" > "$tmp/mount-p"
+    rc=0
+    # shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+    $SH "$tmp/unmounted_trees.drv" "$tmp" "$2" > "$tmp/out" 2> "$tmp/err" \
+        || rc=$?
+    out=$(cat "$tmp/out")
+    err=$(cat "$tmp/err")
+}
+nl='
+'
+trees "/dev/ada0p2 / ufs rw 1 1" /usr/obj
+check_eq "$out" "/usr/obj nas:/export/obj nfs$nl/usr/obj/usr/src nas:/export/o2 nfs$nl/usr/src nas:/export/src nfs" \
+    "mount offer: src, obj and below it, parents first; not objx, not others"
+trees "/dev/ada0p2 / ufs rw 1 1${nl}nas:/export/o2 /usr/obj/usr/src nfs ro 0 0" \
+    /usr/obj
+check_not_in "$out" "/usr/obj/usr/src" "mount offer: a mounted one left out"
+trees "/dev/ada0p2 / ufs rw 1 1" ''
+check_eq "$out" "/usr/src nas:/export/src nfs" "mount offer, -K: the source tree only"
+
+# kernel_ident, the version line compared between the built, installed
+# and running kernels, taken out of the script and run on a stand-in
+# kernel file: binary around the SCCS string, NUL-terminated
+sed -n '/^kernel_ident() {/,/^}/p' "$script" > "$tmp/kernel_ident.sh"
+printf '\177ELF\000\001junk\000@(#)FreeBSD 15.2-RELEASE releng/15.2-n1-abcdef012345 BHYVE\000more\000@(#)FreeBSD other\000' \
+    > "$tmp/kernel"
+# shellcheck disable=SC2086,SC2016  # SH may carry options; $1 is that sh's
+out=$($SH -c '. "$1/kernel_ident.sh"; kernel_ident "$1/kernel"' sh "$tmp")
+check_eq "$out" "FreeBSD 15.2-RELEASE releng/15.2-n1-abcdef012345 BHYVE" \
+    "kernel version line: the first SCCS string, without @(#), to the NUL"
+# shellcheck disable=SC2086,SC2016  # SH may carry options; $1 is that sh's
+out=$($SH -c '. "$1/kernel_ident.sh"; kernel_ident "$1/none"' sh "$tmp")
+check_eq "$out" "" "kernel version line: none for a missing file"
 
 # -h after another option: the help too, as asked for
 reset

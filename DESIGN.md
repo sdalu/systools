@@ -639,4 +639,28 @@ it is tested whole: every option combination refused, the `-l` guard,
 the arguments reaching root intact through the environment (root's
 shell may be csh, where a `!` is a history event), and the command `-r`
 sends. `id` is a stand-in answering a non-root uid, so no test can get
-past `su`, whoever runs the suite.
+past `su`, whoever runs the suite. A function past it that only reads
+and decides -- `same_state`, `unmounted_trees`, `kernel_ident` -- is
+taken out of the script with `sed` and run on its own, as
+`check-shared.sh` takes out the functions it compares.
+
+A build's `src.conf` and `make.conf` are matched by their contents, not
+their paths: make reads what they say, and a build host and its targets
+name their files as they like. Matching the paths as well would refuse
+an install whose configuration is identical; matching nothing would
+install a world under a configuration it was not built with.
+
+The source and object trees a run mounts from `fstab` stay mounted when
+it ends, unlike the boot partition it mounts for itself: a later `-N`
+or `-E`, and `make delete-old-libs` after the reboot, read them, and
+unmounting them would leave each of those to fail. The summary on exit
+names them instead.
+
+The tool leaves no mark on the system it installs. Whether the built
+kernel is there already is read from the kernels themselves: the
+version line of the built one against the installed file's and
+`kern.version`. A version line, not a hash: it is the same whether the
+kernel was stripped at build or at install. A record written at install
+time would be exact, but it is a trace, and it would go stale under a
+rollback that does not reach the filesystem it sits on. The installed
+world has no such line, and is not checked yet.

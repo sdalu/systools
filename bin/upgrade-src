@@ -11,7 +11,11 @@
 # Build and install can run on different machines sharing /usr/src
 # and /usr/obj (NFS, same paths): -b on the build host stops after
 # the build, touching nothing of its own system; -N on each target
-# installs from that build.  Same -s/-m on both sides.
+# installs from that build.  Same -s/-m on both sides.  An fstab
+# entry for /usr/src, or for /usr/obj or below it (-K: /usr/src only),
+# that is not mounted is offered for mounting first, noauto ones
+# included; what the run mounts stays mounted, and the summary on
+# exit names it.
 #
 #   ┌───────────────┐
 #   │   preflight   │  -R/-M: switch to the newest releng; git
@@ -137,7 +141,8 @@
 #   -b         build only: buildworld + buildkernel, then stop;
 #              nothing installed, boot partition untouched
 #   -N         install only, from the existing /usr/obj (a -b run, here
-#              or on a build host sharing it); same -s/-m as the build
+#              or on a build host sharing it); -s/-m with the build's
+#              contents, under any name
 #   -E         resume a run stopped in or after the /etc merge: from
 #              etcupdate -B on (delete-old, EFI loader); no boot env.
 #   -p         fast-forward /usr/src to its upstream, unasked; stops on
@@ -246,8 +251,9 @@
 # that is enough on its own to say what a run did.
 #
 # -s and -m reach every make the script runs, etcupdate's included,
-# through the environment.  A -N run must be given the same ones as
-# the build it resumes: installworld and delete-old read them too.
+# through the environment.  A -N run must be given ones with the same
+# contents as the build it resumes, under any name: installworld and
+# delete-old read them too.
 #
 # A build records what it was made from beside the object tree
 # (<OBJTOP>.upgrade-src-stamp): the src commit, a hash of its local
@@ -255,9 +261,22 @@
 # with their hashes, and KERNCONF, as they were when the build
 # started; a build during which they changed stops before finishing.
 # A -N run stops if any of them differs now, or if that build did
-# not finish.  A build without a stamp is checked only on the commit
+# not finish; a src.conf or make.conf differs by its contents, not its
+# path, and one that does is shown with the path the build read.
+# A build without a stamp is checked only on the commit
 # its kernel names, then asked; so is a tree where git is not
 # installed, once the configuration lines match.
+#
+# A kernel already there is not installed twice: the version line of
+# the built kernel (its SCCS string) is compared with the one of
+# /boot/<INSTKERNNAME>/kernel (with -B, the clone's, the same) and
+# with kern.version.  Installed and running (a -N after a major's
+# reboot), or installed but not booted yet, the question becomes
+# whether to install it again, default no; the second also warns that
+# doing so loses the kernel kept as .old, and a world of a
+# new major is then warned against until it is booted.  The installed
+# world is not checked: installworld always runs when asked.  The
+# summary on exit says what came of the kernel.
 #
 # Exit status: 0 done, 1 a step failed, 2 usage error.  Progress and
 # warnings go to stderr, the run's facts and results to stdout.  With
@@ -607,6 +626,26 @@ BEMNT=
 # checkpointed it
 CP_POOL=
 CP_TAKEN=no
+# What the summary on exit reports, and on_exit does not undo:
+# TREES_MOUNTED, the fstab entries of the source and object trees this
+# run mounted, left mounted for what comes after it
+TREES_MOUNTED=
+# KERNEL_DONE, what came of the kernel, once its question was asked
+KERNEL_DONE=
+
+# The run's summary, on every exit: what it changed that outlives it
+summary() {
+	[ -n "$TREES_MOUNTED" ] || [ -n "$KERNEL_DONE" ] || return 0
+	echo
+	echo "=== Summary"
+	[ -n "$KERNEL_DONE" ] && echo "Kernel: $KERNEL_DONE"
+	if [ -n "$TREES_MOUNTED" ]; then
+		echo "Mounted by this run, left mounted:$TREES_MOUNTED"
+		echo "    (a later -N or -E, and make delete-old-libs after the"
+		echo "     reboot, read them)"
+	fi
+	return 0
+}
 
 # $? is taken first: the echo after it would reset it to 0
 on_exit() {
@@ -636,6 +675,7 @@ on_exit() {
 		echo "--> Unmounting $BOOTFS, mounted for this run only" >&2
 		umount "$BOOTFS"
 	fi
+	summary
 	echo
 	echo "=== [$(date '+%H:%M:%S')] exit status $_rc"
 }
@@ -650,6 +690,39 @@ if [ "$DEBUG" = yes ]; then
 	PS4='+ '
 	set -x
 fi
+
+# ------------------------------------------------------ source and object trees
+
+# The fstab entries not mounted now whose mount point is $SRCDIR, or,
+# when $1 is not empty, $1 or below it, as "mountpoint device fstype"
+# lines, parents first.  noauto entries count: a tree shared over NFS
+# is often mounted on demand.
+unmounted_trees() {
+	mount -p | awk -v src="$SRCDIR" -v obj="$1" '
+	    NR == FNR { up[$2] = 1; next }
+	    $1 ~ /^#/ || NF < 3 || ($2 in up) { next }
+	    $2 == src || (obj != "" && ($2 == obj || index($2, obj "/") == 1)) {
+	        print $2, $1, $3
+	    }' - /etc/fstab | LC_ALL=C sort
+}
+
+# Offer to mount each of them; a declined one leaves the checks after
+# this to say what is missing.  -K reads the source tree only.
+offer_tree_mounts() {
+	local _obj=/usr/obj _mp _dev _fs
+	[ "$KEEP" = yes ] && _obj=
+	while read -r _mp _dev _fs <&3; do
+		[ -n "$_mp" ] || continue
+		echo "$_mp is not mounted (fstab: $_dev, $_fs)" >&2
+		if ask "Mount $_mp?"; then
+			run mount "$_mp"
+			TREES_MOUNTED="$TREES_MOUNTED $_mp"
+		fi
+	done 3<<-EOF
+	$(unmounted_trees "$_obj")
+	EOF
+}
+offer_tree_mounts
 
 [ -r "$SRCDIR/Makefile" ] || die "$SRCDIR does not look like a source tree"
 
@@ -1900,12 +1973,30 @@ write_stamp() {
 
 # Compare a recorded state ($1) with the one now ($2), each without
 # the lines matching $3 (an ERE; ^$ keeps them all); a difference is
-# shown and returns 1
+# shown and returns 1.  A src.conf or make.conf is the same when its
+# contents are: make reads them, not their names, so a SRCCONF or
+# __MAKE_CONF line whose hash (its last field, or "absent") is the
+# recorded one counts as the recorded line, whatever the path.  One
+# whose contents differ is shown with the path the build read.
 same_state() {
 	local _tmp _rc=0
 	_tmp=$(mktemp -d) || die "mktemp failed"
 	printf '%s\n' "$1" | grep -Ev "$3" > "$_tmp/build"
-	printf '%s\n' "$2" | grep -Ev "$3" > "$_tmp/now"
+	printf '%s\n' "$2" | grep -Ev "$3" > "$_tmp/now.raw"
+	awk 'NR == FNR {
+	         if ($1 == "SRCCONF" || $1 == "__MAKE_CONF") {
+	             line[$1] = $0; sum[$1] = $NF
+	         }
+	         next
+	     }
+	     ($1 in sum) && $NF == sum[$1] { print line[$1]; next }
+	     ($1 in sum) {
+	         path = substr(line[$1], length($1) + 2)
+	         sub(/ [^ ]*$/, "", path)
+	         printf "%s: the build read %s\n", $1, path > "/dev/stderr"
+	     }
+	     { print }' "$_tmp/build" "$_tmp/now.raw" > "$_tmp/now" \
+	    || die "cannot compare the build's state"
 	diff -u -L build -L now "$_tmp/build" "$_tmp/now" >&2 || _rc=1
 	rm -rf "$_tmp"
 	return "$_rc"
@@ -1937,14 +2028,15 @@ check_build_source() {
 		fi
 		same_state "$_recorded" "$(src_state)" '^$' \
 		    || die "$SRCDIR or the configuration changed since the build" \
-		           "(lines above); rebuild, or restore them as built"
+		           "(lines above); rebuild, or restore them as built" \
+		           "(-s and -m: files with the contents the build read)"
 		say "Source tree and configuration match the build"
 		return 0
 	fi
 	echo "WARNING: no $STAMP: the build was not made by this script," >&2
 	echo "         so local changes and -s/-m cannot be checked." >&2
 	_built=$(sed -n '/VERSTR/s/.*-\([0-9a-f]\{12\}\)[-:].*/\1/p' \
-	         "$OBJTOP/sys/$_kconf/vers.c" 2>/dev/null)
+	         "$OBJTOP/sys/$KCONF/vers.c" 2>/dev/null)
 	_head=$(srcgit rev-parse --short=12 HEAD 2>/dev/null)
 	if [ -z "$_built" ] || [ -z "$_head" ]; then
 		echo "         Nor can the commit: none recorded or none here." >&2
@@ -1960,16 +2052,20 @@ check_build_source() {
 # An install-only run checks the build it installs from before any
 # question: a missing /usr/obj (NFS not mounted, other -s/-m than the
 # build used) fails here, not after a boot environment was made.
+# KCONF, the kernel configuration built and installed (the first of
+# KERNCONF); KNAME, the directory of /boot it goes to
+KCONF=$(make -V KERNCONF)
+KCONF=${KCONF%% *}
+KCONF=${KCONF:-GENERIC}
+KNAME=$(make -V INSTKERNNAME)
+KNAME=${KNAME:-kernel}
 if [ "$SKIP_BUILD" = yes ]; then
 	[ -d "$OBJTOP" ] || die "no build at $OBJTOP (is /usr/obj mounted?)"
-	_kconf=$(make -V KERNCONF)
-	_kconf=${_kconf%% *}
-	_kconf=${_kconf:-GENERIC}
-	[ -f "$OBJTOP/sys/$_kconf/kernel" ] \
-	    || die "no $_kconf kernel built under $OBJTOP/sys" \
+	[ -f "$OBJTOP/sys/$KCONF/kernel" ] \
+	    || die "no $KCONF kernel built under $OBJTOP/sys" \
 	           "(KERNCONF differs from the build's?)"
 	check_build_source
-	say "Installing from $OBJTOP (kernel $_kconf)"
+	say "Installing from $OBJTOP (kernel $KCONF)"
 fi
 
 if [ "$BUILD_ONLY" = yes ]; then
@@ -2030,6 +2126,69 @@ if [ "$BUILD_ONLY" = yes ]; then
 	exit 0
 fi
 
+# ------------------------------------------------- the kernel already there
+
+# The version line a kernel file carries, its SCCS string without the
+# "@(#)" (the first line of kern.version once it boots), nothing when
+# none is found.  Read alike from the built and the installed kernel.
+kernel_ident() {
+	grep -aoE '@\(#\)FreeBSD [^[:cntrl:]]*' "$1" 2>/dev/null \
+	    | head -n 1 | sed 's/^@(#)//'
+}
+
+# KERNEL_STATE: "running" when the built kernel is installed and
+# booted, "installed" when it is installed but not booted yet, empty
+# otherwise -- or when no version line can be read, which leaves the
+# kernel question as it was.  The installed file decides, not
+# kern.version alone: a kernel running but replaced on disk since would
+# not boot next.  A -B clone holds /boot as it is now.
+NEW_KERNEL=$(kernel_ident "$OBJTOP/sys/$KCONF/kernel")
+KERNEL_STATE=
+if [ -n "$NEW_KERNEL" ] && [ "$RESUME_ETC" = no ] \
+   && [ "$(kernel_ident "/boot/$KNAME/kernel")" = "$NEW_KERNEL" ]; then
+	if [ "$(sysctl -n kern.version | head -n 1)" = "$NEW_KERNEL" ]; then
+		KERNEL_STATE=running
+	else
+		KERNEL_STATE=installed
+	fi
+fi
+
+# Ask about the kernel: the plain question, or, when it is there
+# already, whether to install it again (the default no).  Sets
+# KERNEL_DONE, the summary's line about it.
+ask_kernel() {
+	case "$KERNEL_STATE" in
+	running)
+		say "The built kernel is installed and running:" \
+		    "$NEW_KERNEL"
+		ask "Install it again anyway?" && return 0
+		KERNEL_DONE="skipped, already installed and running" ;;
+	installed)
+		say "The built kernel is installed in /boot/$KNAME, not" \
+		    "booted yet: $NEW_KERNEL"
+		echo "WARNING: installing it again moves this same kernel to" \
+		     "/boot/$KNAME.old, losing the previous one kept there" >&2
+		ask "Install it again anyway?" && return 0
+		KERNEL_DONE="skipped, already installed, not booted yet" ;;
+	*)	ask "Install the new kernel?" && return 0
+		KERNEL_DONE="skipped (answered no)" ;;
+	esac
+	return 1
+}
+
+# True when the built kernel is of a later major release than the
+# running one; false when either cannot be read
+new_major() {
+	local _new _run
+	_new=$(printf '%s\n' "$NEW_KERNEL" | awk '{ print $2 }')
+	_new=${_new%%.*}
+	_run=$(uname -r)
+	_run=${_run%%.*}
+	case "$_new" in ''|*[!0-9]*) return 1 ;; esac
+	case "$_run" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$_new" -gt "$_run" ]
+}
+
 # ------------------------------------------------- into a new boot environment
 
 # -B: a clone of the running boot environment receives the kernel and
@@ -2050,9 +2209,14 @@ if [ -n "$BE_NAME" ]; then
 	BEMNT=$_mnt
 	ETC_DEST=$BEMNT
 
-	say "Installing the new kernel into $BE_NAME"
-	title_step "installkernel -> $BE_NAME"
-	run make installkernel DESTDIR="$BEMNT"
+	# the clone holds /boot as it is: a kernel there already is asked
+	# about, a new one installed unasked
+	if [ -z "$KERNEL_STATE" ] || ask_kernel; then
+		say "Installing the new kernel into $BE_NAME"
+		title_step "installkernel -> $BE_NAME"
+		run make installkernel DESTDIR="$BEMNT"
+		KERNEL_DONE="installed in $BE_NAME"
+	fi
 	say "Pre-installworld pass in $BE_NAME"
 	title_step "etcupdate -> $BE_NAME"
 	run etcupdate -p -D "$BEMNT"
@@ -2194,15 +2358,16 @@ fi
 
 if [ "$RESUME_ETC" = no ]; then
 	log "Kernel installation"
-	if ask "Install the new kernel?"; then
+	if ask_kernel; then
 		say "Last check of the boot partition BEFORE replacing the"
 		say "kernel: after installkernel the new msdosfs.ko may not"
 		say "load anymore"
 		ensure_bootfs
 		say "Installing the new kernel (old one kept as" \
-		    "/boot/kernel.old)"
+		    "/boot/$KNAME.old)"
 		run make installkernel
 		KERNEL_INSTALLED=yes
+		KERNEL_DONE="installed in /boot/$KNAME"
 	else
 		say "Kernel installation skipped"
 	fi
@@ -2210,10 +2375,15 @@ if [ "$RESUME_ETC" = no ]; then
 	log "World installation"
 	if ask "Install world (with etcupdate)?"; then
 		DO_WORLD=yes
-		if [ "$KERNEL_INSTALLED" = no ]; then
+		if [ "$KERNEL_INSTALLED" = no ] && [ -z "$KERNEL_STATE" ]; then
 			echo "WARNING: the new kernel was NOT installed; a world" >&2
 			echo "         newer than the running kernel may not work" >&2
 			echo "         (UPDATING: always install the kernel first)." >&2
+			ask "Install world anyway?" || DO_WORLD=no
+		elif [ "$KERNEL_STATE" = installed ] && new_major; then
+			echo "WARNING: the new kernel of a new major release is" >&2
+			echo "         installed but not booted: UPDATING says to" >&2
+			echo "         boot it before installing world." >&2
 			ask "Install world anyway?" || DO_WORLD=no
 		fi
 	fi
