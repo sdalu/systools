@@ -9,9 +9,9 @@
 # the conversations; a running session's specialised NAME:LOCAL, asked
 # for or named; -- ending the name; a name found under the roots, ambiguous there,
 # or found approximately and confirmed; -l, -n and the arguments passed on;
-# -t starting a window of the tmux session claude per session, a pane
-# beside it per NAME:LOCAL, found by their marks, an ended pane started
-# again, on a real tmux server of the test's own where there is one; -a
+# -t starting a window of the tmux session claude per session, NAME:LOCAL
+# included after its set's, or with -s or CLAUDE_SESSION_LAYOUT a pane
+# beside NAME's, found by their marks, an ended pane started again, on a real tmux server of the test's own where there is one; -a
 # going to the pane the lock recorded; -m starting a set;
 # -N a new conversation, refused with -a for a session in a pane; -F a copy
 # of the last; -dt in tmux without going there; -l saying what a running
@@ -714,10 +714,56 @@ check_in "$out" "'tmux' 'new-window' '-d' '-t' '=claude:' '-n' 'Beta' " \
     "-n -t, the tmux session claude there: a window in it"
 printf '%%3\t@3\tBeta\t\t0\tBeta\n' > "$TMUX_LIST"
 tx -n -t Beta:fix.x
+check_in "$out" "'tmux' 'new-window' '-d' '-a' '-t' '@3' '-n' 'Beta:fix.x' '-P' '-F' '#{window_id} #{pane_id}' " \
+    "-n -t NAME:LOCAL: a window of its own, after NAME's, named after it"
+check_in "$out" "'tmux' 'set-option' '-p' '-t' '%new' '@claude-pane' 'Beta:fix.x'
+" "-n -t NAME:LOCAL: the pane marked with the whole name, ':' and '.' kept"
+check_not_in "$out" "@claude-window" "-n -t NAME:LOCAL: its window not marked as NAME's"
+check_not_in "$out" "split-window" "-n -t NAME:LOCAL: nothing split"
+tx -n -s -t Beta:fix.x
 check_in "$out" "'tmux' 'split-window' '-d' '-t' '@3' '-P' '-F' '#{pane_id}' " \
-    "-n -t NAME:LOCAL: NAME's window split"
+    "-n -s -t NAME:LOCAL: NAME's window split"
 check_in "$out" "'tmux' 'set-option' '-p' '-t' '%new' '@claude-pane' 'Beta:fix.x' ';' 'select-layout' '-t' '@3' 'main-vertical'" \
-    "-n -t NAME:LOCAL: the pane marked with the whole name, ':' and '.' kept"
+    "-n -s -t NAME:LOCAL: the pane marked, the layout made again"
+export CLAUDE_SESSION_LAYOUT=pane
+tx -n -t Beta:fix
+check_in "$out" "'tmux' 'split-window' '-d' '-t' '@3' " \
+    "CLAUDE_SESSION_LAYOUT=pane: NAME's window split"
+tx -n -s -w -t Beta:fix
+check_in "$out" "'tmux' 'new-window' '-d' '-a' '-t' '@3' " \
+    "CLAUDE_SESSION_LAYOUT=pane, -s then -w: the last given, a window"
+tx -n -m -d -w -t Beta:fix
+check_in "$out" "'tmux' 'new-window' '-d' '-a' '-t' '@3' " \
+    "-m -w, CLAUDE_SESSION_LAYOUT=pane: -w passed to each run"
+export CLAUDE_SESSION_LAYOUT=window
+tx -n -w -s -t Beta:fix
+check_in "$out" "'tmux' 'split-window' '-d' '-t' '@3' " \
+    "CLAUDE_SESSION_LAYOUT=window, -w then -s: the last given, a pane"
+tx -n -m -d -s -t Beta:fix
+check_in "$out" "'tmux' 'split-window' '-d' '-t' '@3' " \
+    "-m -s: -s passed to each run"
+export CLAUDE_SESSION_LAYOUT=panes
+tx -n -t Beta:fix
+check_rc 1 "CLAUDE_SESSION_LAYOUT neither window nor pane: exit 1"
+check_in "$err" "CLAUDE_SESSION_LAYOUT is window or pane, not panes" \
+    "CLAUDE_SESSION_LAYOUT neither window nor pane: said so"
+tx -n -s -t Beta:fix
+check_rc 1 "CLAUDE_SESSION_LAYOUT wrong, -s given: refused all the same"
+unset CLAUDE_SESSION_LAYOUT
+tx -n -s Beta
+check_rc 2 "-s without -t: a usage error"
+tx -n -w Beta
+check_rc 2 "-w without -t: a usage error"
+tx -l -w
+check_rc 2 "-l -w: a usage error"
+printf '%%3\t@3\tBeta\t\t0\tBeta\n%%5\t@5\tBeta:a\t\t0\t\n%%6\t@6\tBetamax\t\t0\tBetamax\n' > "$TMUX_LIST"
+tx -n -t Beta:b
+check_in "$out" "'tmux' 'new-window' '-d' '-a' '-t' '@5' " \
+    "-t NAME:LOCAL, NAME's set in two windows: after the last of them, not another NAME's"
+printf '%%6\t@6\tBetamax\t\t0\tBetamax\n' > "$TMUX_LIST"
+tx -n -t Beta:b
+check_in "$out" "'tmux' 'new-window' '-d' '-t' '=claude:' '-n' 'Beta:b' " \
+    "-t NAME:LOCAL, NAME in no window: a window of its own, at the end"
 : > "$TMUX_LIST"
 tx -n -t -N Alpha
 check_in "$out" "'-b' '-N' 'Alpha'" "-t -N: the run inside starts a new conversation"
@@ -964,12 +1010,12 @@ else
 
     tx -d -t Beta
     check_rc 3 "tmux: -dt again, running: exit 3"
-    tx -d -t Beta:web
-    check_rc 0 "tmux: -dt NAME:LOCAL: exit 0"
+    tx -d -s -t Beta:web
+    check_rc 0 "tmux: -dst NAME:LOCAL: exit 0"
     until_ok held Beta:web
     check_eq "$(rt list-panes -t "$(rt display-message -p -t "$beta" '#{window_id}')" -F '#{pane_index} #{@claude-pane}')" \
         "0 Beta
-1 Beta:web" "tmux: NAME:LOCAL a pane beside NAME, in its window"
+1 Beta:web" "tmux: -s NAME:LOCAL a pane beside NAME, in its window"
     w0=$(rt display-message -p -t "$beta" '#{pane_width}')
     w1=$(rt list-panes -a -F '#{@claude-pane} #{pane_width}' | sed -n 's/^Beta:web //p')
     if [ "$w0" -gt "$w1" ]; then
@@ -985,7 +1031,7 @@ else
 
     rt set-environment -g CLAUDE_EXIT 5
     rt set-environment -g -u CLAUDE_SLEEP
-    tx -d -t Beta:fail
+    tx -d -s -t Beta:fail
     until_ok marked Beta:fail
     fail_pane=$(rt list-panes -a -F '#{pane_id} #{@claude-pane}' | sed -n 's/ Beta:fail$//p')
     ended() {
@@ -998,7 +1044,7 @@ else
     fi
     rt set-environment -g -u CLAUDE_EXIT
     rt set-environment -g CLAUDE_SLEEP 600
-    tx -d -t Beta:fail
+    tx -d -s -t Beta:fail
     check_rc 0 "tmux: -dt, its pane ended: exit 0"
     until_ok held Beta:fail
     check_eq "$(cat "$locks/Beta:fail.lock/pane")" "$fail_pane" \
@@ -1016,14 +1062,36 @@ else
     check_eq "$(rt list-windows -t =claude -F '#{window_name}')" "Beta" \
         "tmux: NAME again: no other window"
 
-    tx -m -d -t Inner :x
-    check_rc 0 "tmux: -m: exit 0"
+    tx -m -d -s -t Inner :x
+    check_rc 0 "tmux: -m -s: exit 0"
     until_ok held Inner:x
     check_eq "$(rt list-windows -t =claude -F '#{window_name}' | sort)" "Beta
-Inner" "tmux: -m: a window for the set"
+Inner" "tmux: -m -s: a window for the set"
     check_eq "$(rt list-panes -a -F '#{@claude-window} #{@claude-pane}' | grep '^Inner ' | sort)" \
         "Inner Inner
-Inner Inner:x" "tmux: -m: its sessions panes of it"
+Inner Inner:x" "tmux: -m -s: its sessions panes of it"
+
+    tx -m -d -t Alpha :x :y
+    check_rc 0 "tmux: -m: exit 0"
+    until_ok held Alpha:y
+    tx -d -t Beta:z
+    check_rc 0 "tmux: -dt NAME:LOCAL: exit 0"
+    until_ok held Beta:z
+    check_eq "$(rt list-windows -t =claude -F '#{window_name}/#{@claude-window}/#{window_panes}')" \
+        "Beta/Beta/3
+Beta:z//1
+Inner/Inner/2
+Alpha/Alpha/1
+Alpha:x//1
+Alpha:y//1" "tmux: NAME:LOCAL a window of its own, unmarked, after its set's last, in order"
+    zpane=$(rt list-panes -a -F '#{pane_id} #{@claude-pane}' | sed -n 's/ Beta:z$//p')
+    check_eq "$(cat "$locks/Beta:z.lock/pane")" "$zpane" \
+        "tmux: NAME:LOCAL in its window: the run inside holds the lock there"
+    rt break-pane -d -s "$(rt list-panes -a -F '#{pane_id} #{@claude-pane}' | sed -n 's/ Beta:web$//p')"
+    tx -a Beta:web
+    check_rc 0 "tmux: -a, a pane moved by hand: exit 0"
+    check_in "$(tail -n 1 "$TMUX_LOG")" "[select-pane] [-t] [$(cat "$locks/Beta:web.lock/pane")]" \
+        "tmux: -a, a pane moved by hand: gone to where it is"
 
     rt kill-server 2> /dev/null
     unset TMUX_REAL TMUX_TMPDIR

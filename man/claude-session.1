@@ -6,19 +6,19 @@
 .Nd start or resume the Claude Code session that owns a directory
 .Sh SYNOPSIS
 .Nm
-.Op Fl abdFNnt
+.Op Fl abdFNnstw
 .Op Fl f Ar table
 .Oo Ar name Ns Oo : Ns Ar local Oc Oc
 .Op Ar claude-arg ...
 .Nm
-.Op Fl abdFNnt
+.Op Fl abdFNnstw
 .Op Fl f Ar table
 .Fl -
 .Op Ar claude-arg ...
 .Nm
 .Fl m
 .Fl dt
-.Op Fl bFNn
+.Op Fl bFNnsw
 .Op Fl f Ar table
 .Ar spec ...
 .Nm
@@ -339,7 +339,9 @@ a
 .Ar :local
 is one of the name before it, so that
 .Ql -m -dt Immo :web :pasteur
-starts Immo, Immo:web and Immo:pasteur, one window.
+starts Immo, Immo:web and Immo:pasteur: three windows, or with
+.Fl s
+one.
 There are no arguments for
 .Ic claude .
 Every one is tried; those not started are named at the end, and the
@@ -365,6 +367,18 @@ Under
 the tmux commands come first, then the
 .Ic claude
 command the run inside tmux would run.
+.It Fl s
+With
+.Fl t ,
+start a
+.Ar name : Ns Ar local
+as a pane of
+.Ar name Ns 's
+window rather than in a window of its own; the last of
+.Fl s
+and
+.Fl w
+given wins.
 .It Fl t
 Start the session in
 .Xr tmux 1 ,
@@ -374,24 +388,46 @@ made when it is not there: a session
 .Ar name
 in a window of its own, named
 .Ar name ,
-as its main pane, and each
+and each
 .Ar name : Ns Ar local
-in a pane beside it, the panes laid out
+in a window of its own too, named
+.Ar name : Ns Ar local ,
+placed after the last window of
+.Ar name Ns 's
+set, so that each terminal shows one session whole.
+With
+.Fl s ,
+a
+.Ar name : Ns Ar local
+is instead a pane beside
+.Ar name
+in its window,
+.Ar name
+the main pane, the panes laid out
 .Ql main-vertical ,
-the main one 60% wide, again whenever one closes.
-Windows and panes are found by tmux options, never by their names: the
+the main one 60% wide, again whenever one closes; every terminal showing
+that window shows the same panes.
+.Ev CLAUDE_SESSION_LAYOUT
+sets which of the two is the default.
+Windows and panes are found by tmux options, never by their names:
+.Ar name Ns 's
 window by
 .Ql @claude-window ,
 its session's name, and a pane by
 .Ql @claude-pane ,
 the whole session name.
-A pane whose run has ended is started again in place, and a window kept
-by specialised sessions gets its session back as its main pane.
+A pane whose run has ended is started again in place, wherever it is,
+and a window kept by specialised sessions gets its session back as its
+main pane.
 A
 .Ar name : Ns Ar local
 whose
 .Ar name
-has no window gets one, holding the specialised session alone; a window
+has no window gets one, under
+.Fl s
+named
+.Ar name
+and holding the specialised session alone; a window
 .Nm
 did not make is never split.
 Windows and panes are made without moving any terminal's view, then
@@ -419,6 +455,18 @@ caller's environment.
 When the run inside fails, its pane is marked as ended,
 .Ql @claude-exit ,
 and waits for Enter before it closes, so that its message can be read.
+.It Fl w
+With
+.Fl t ,
+start a
+.Ar name : Ns Ar local
+in a window of its own, the default unless
+.Ev CLAUDE_SESSION_LAYOUT
+says otherwise; the last of
+.Fl s
+and
+.Fl w
+given wins.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width CLAUDE_CONFIG_DIR
@@ -436,6 +484,23 @@ Passed on to Claude Code, which keeps its temporary files under it, in
 without it,
 .Pa ~/tmp .
 It is made, private (0700), when it is not there.
+.It Ev CLAUDE_SESSION_LAYOUT
+Where
+.Fl t
+starts a
+.Ar name : Ns Ar local :
+.Ql window ,
+the default, in a window of its own, or
+.Ql pane ,
+a pane of
+.Ar name Ns 's
+window, as with
+.Fl s ;
+any other value is an error, even when
+.Fl s
+or
+.Fl w
+decides.
 .It Ev CLAUDE_SESSION_ROOTS
 The directories, separated by
 .Ql \&: ,
@@ -551,9 +616,14 @@ From a script, in tmux, without going there:
 $ claude-session -bdt ThermidorPlanner
 .Ed
 .Pp
-A set at once, one window, Immo the main pane:
+A set at once, a window each:
 .Bd -literal -offset indent
 $ claude-session -m -dt Immo :web :pasteur
+.Ed
+.Pp
+The same set in one window, Immo the main pane:
+.Bd -literal -offset indent
+$ claude-session -m -dst Immo :web :pasteur
 .Ed
 .Pp
 A second session in a repository whose session is running, without the

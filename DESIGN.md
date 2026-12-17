@@ -509,8 +509,8 @@ pane, since the session running would never get them.
 
 Every session `-t` starts lives in one tmux session, `claude` unless
 `CLAUDE_SESSION_TMUX` says otherwise, a window per session named after
-it, and each `NAME:LOCAL` a pane beside NAME's, the lead and the
-sessions under its control side by side. One tmux session rather than
+it, each `NAME:LOCAL` too, placed after the last window of NAME's set.
+One tmux session rather than
 one each makes the status bar, which shows each window's busy or idle
 state, a view of all of them, and `-a` already goes to a pane, wherever
 it is. Windows and panes are found by tmux options, `@claude-window`
@@ -523,6 +523,22 @@ the new one. Finding, making and marking run under the lock claims
 take, so two runs make one window, and the run inside, which claims
 there, cannot end before its pane is marked. A window `-t` did not make
 is never split; a `NAME:LOCAL` whose NAME has no window gets one.
+
+A window each is the default because a tmux window has one layout, one
+zoom and one size for every terminal that shows it: a view of its own
+chooses a terminal's current window, not how that window's panes are
+laid out. With each `NAME:LOCAL` a pane of NAME's window, a second
+terminal going to `NAME:web` shows the same split as the first, both
+showing every pane, each a fraction of the screen. `-s` keeps that
+layout, the lead and the sessions under its control side by side, for
+one terminal that holds them all, and `CLAUDE_SESSION_LAYOUT` makes it
+the default; `-w` restores the window for one run. A `NAME:LOCAL` window
+is named after the whole session and carries no `@claude-window` mark,
+so that a later `-s` never splits it, and it goes after the last window
+holding a pane of the set, by `new-window -a`, so that a set stays
+together in the status bar. A session's pane is found by its mark
+wherever it ended up, so a pane moved by hand (`break-pane`,
+`join-pane`) is still gone to by `-a` and started again in place.
 
 Whether a run in a pane has ended is the pane's to say: the run inside
 is `claude-session -b` again, wrapped so that on a failure it marks its

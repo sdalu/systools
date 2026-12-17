@@ -1,8 +1,8 @@
 #!/bin/sh
 # claude-session — start or resume the Claude Code session that owns a repo
-# usage: claude-session [-abdFNnt] [-f table] [name][:local] [claude-arg...]
-#        claude-session [-abdFNnt] [-f table] -- [claude-arg...]
-#        claude-session -m -dt [-bFNn] [-f table] spec...
+# usage: claude-session [-abdFNnstw] [-f table] [name][:local] [claude-arg...]
+#        claude-session [-abdFNnstw] [-f table] -- [claude-arg...]
+#        claude-session -m -dt [-bFNnsw] [-f table] spec...
 #        claude-session -l [-f table]
 #
 # A session is named after the directory it owns.  Without a name, it is
@@ -46,8 +46,11 @@
 # is running in a tmux pane, goes to that pane, rather than asking about
 # it; the lock records the pane.  -t starts the session in tmux: every one
 # in the tmux session $CLAUDE_SESSION_TMUX (claude unless set), a window
-# named NAME for NAME, its main pane, and each NAME:LOCAL a pane beside it;
-# panes and windows are marked, by tmux options, and found by their marks.
+# named NAME for NAME, and for each NAME:LOCAL a window of its own so
+# named, after NAME's others.  -s instead makes a NAME:LOCAL a pane of
+# NAME's window, beside NAME as its main pane, and -w a window again;
+# $CLAUDE_SESSION_LAYOUT, pane or window, sets which is the default.
+# Panes and windows are marked, by tmux options, and found by their marks.
 # A pane whose run has ended is started again in place.  Outside tmux, the
 # terminal attaches a view of its own, so that each terminal keeps its own
 # current window; inside, it switches.  -at goes to the session where it
@@ -88,12 +91,15 @@ config_given=${CLAUDE_CONFIG_DIR:+1}
 export CLAUDE_CODE_TMPDIR
 # The tmux session every session started with -t runs in, a window each.
 : "${CLAUDE_SESSION_TMUX:=claude}"
+# Where -t puts a NAME:LOCAL, -s and -w deciding for one run: a window of
+# its own, or a pane of NAME's window.
+layout=${CLAUDE_SESSION_LAYOUT:-window}
 
 usage() {
-    printf 'usage: %s [-abdFNnt] [-f table] [name][:local] [claude-arg...]\n' \
+    printf 'usage: %s [-abdFNnstw] [-f table] [name][:local] [claude-arg...]\n' \
         "${0##*/}"
-    printf '       %s [-abdFNnt] [-f table] -- [claude-arg...]\n' "${0##*/}"
-    printf '       %s -m -dt [-bFNn] [-f table] spec...\n' "${0##*/}"
+    printf '       %s [-abdFNnstw] [-f table] -- [claude-arg...]\n' "${0##*/}"
+    printf '       %s -m -dt [-bFNnsw] [-f table] spec...\n' "${0##*/}"
     printf '       %s -l [-f table]\n' "${0##*/}"
     printf '  -a        running in tmux: go to its pane\n'
     printf '  -b        batch: ask nothing, fail where it would ask\n'
@@ -104,7 +110,9 @@ usage() {
     printf '  -m        with -dt: every operand a session, :LOCAL of the last\n'
     printf '  -N        a new conversation, not the last one resumed\n'
     printf '  -n        print the commands, run and ask nothing\n'
-    printf '  -t        start it in tmux: its window, or a pane of NAME'"'"'s\n'
+    printf '  -s        with -t: a NAME:LOCAL a pane of NAME'"'"'s window\n'
+    printf '  -t        start it in tmux, in a window of its own\n'
+    printf '  -w        with -t: a NAME:LOCAL a window of its own (default)\n'
 }
 
 err() {
@@ -686,6 +694,15 @@ pane_field() {
         '$c == v { print $o; exit }' "$tmp/panes"
 }
 
+# family_window NAME — the window of $tmp/panes, the last listed, that is
+# NAME's or holds a pane of NAME or of a NAME:LOCAL; nothing when none
+# does.  tmux lists a session's windows in order, so it is the last of them.
+family_window() {
+    awk -F '\t' -v n="$1" \
+        '$6 == n || $3 == n || index($3, n ":") == 1 { w = $2 } END { if (w != "") print w }' \
+        "$tmp/panes"
+}
+
 # tmux_go PANE [SOCKET [SESSION WINDOW]] — go to PANE, of the tmux server
 # at SOCKET or the one at hand, in WINDOW of SESSION, asked of tmux when
 # not given: from inside tmux, switch this client to it; from outside,
@@ -747,9 +764,11 @@ go_pane() {
 
 # tmux_start SESSION NAME DIR SPEC [CLAUDE-ARG...] — run this script again
 # in tmux, as -b and on SPEC, in DIR, and go there.  Every session runs in
-# a pane marked @claude-pane SESSION, in NAME's window, marked
-# @claude-window NAME and named NAME, of the tmux session
-# $CLAUDE_SESSION_TMUX: NAME as its main pane, each NAME:LOCAL beside it.
+# a pane marked @claude-pane SESSION, of the tmux session
+# $CLAUDE_SESSION_TMUX.  NAME's is in NAME's window, marked @claude-window
+# NAME and named NAME, as its main pane.  A NAME:LOCAL's is, by $layout,
+# the one pane of a window of its own, named SESSION and unmarked, after
+# the last window of NAME's set; or a pane of NAME's window, beside NAME.
 # A pane so marked whose run has ended is started again in place; one
 # whose run has not is starting, and refused.  Windows and panes are made
 # detached, then gone to by id, so that no other terminal's view moves.
@@ -762,7 +781,7 @@ go_pane() {
 # the tmux commands are printed, new ids as @new and %new, and it returns
 # for the claude command to be printed after them.
 tmux_start() {
-    local s n dir self table_path pane win first ended dead made ids
+    local s n dir self table_path pane win first ended dead made own after ids
     s=$1
     n=$2
     dir=$3
@@ -801,7 +820,10 @@ tmux_start() {
 
     run_lock
     tmux_scan
+    # made: the window is new, in $CLAUDE_SESSION_TMUX; own: it is a
+    # window of its own, not NAME's, which a pane is never split into.
     made=
+    own=
     pane=$(pane_field 3 "$s" 1)
     if [ -n "$pane" ]; then
         ended=$(pane_field 1 "$pane" 4)
@@ -811,6 +833,22 @@ tmux_start() {
         fi
         win=$(pane_field 1 "$pane" 2)
         set -- respawn-pane -k -t "$pane" "$@"
+    elif [ "$s" != "$n" ] && [ "$layout" = window ]; then
+        own=1
+        # After the last window of NAME's, so that a set stays together.
+        after=$(family_window "$n")
+        if [ -n "$after" ]; then
+            set -- new-window -d -a -t "$after" -n "$s" \
+                -P -F '#{window_id} #{pane_id}' "$@"
+        elif tmux has-session -t "=$CLAUDE_SESSION_TMUX" 2> /dev/null; then
+            made=1
+            set -- new-window -d -t "=$CLAUDE_SESSION_TMUX:" -n "$s" \
+                -P -F '#{window_id} #{pane_id}' "$@"
+        else
+            made=1
+            set -- new-session -d -s "$CLAUDE_SESSION_TMUX" -n "$s" \
+                -P -F '#{window_id} #{pane_id}' "$@"
+        fi
     else
         win=$(pane_field 6 "$n" 2)
         if [ -n "$win" ] && [ "$s" = "$n" ]; then
@@ -835,15 +873,21 @@ tmux_start() {
         release_lock
         show tmux "$@"
         if [ -z "$pane" ]; then
-            if [ -n "$made" ]; then
+            if [ -n "$own" ]; then
+                win=@new
+            elif [ -n "$made" ]; then
                 win=@new
                 show tmux set-option -w -t "$win" @claude-window "$n" \; \
                     set-option -w -t "$win" main-pane-width 60% \; \
                     set-hook -w -t "$win" pane-exited "select-layout -t $win"
             fi
             pane=%new
-            show tmux set-option -p -t "$pane" @claude-pane "$s" \; \
-                select-layout -t "$win" main-vertical
+            if [ -n "$own" ]; then
+                show tmux set-option -p -t "$pane" @claude-pane "$s"
+            else
+                show tmux set-option -p -t "$pane" @claude-pane "$s" \; \
+                    select-layout -t "$win" main-vertical
+            fi
         else
             show tmux set-option -p -t "$pane" -u @claude-exit
         fi
@@ -853,18 +897,24 @@ tmux_start() {
     fi
     if [ -z "$pane" ]; then
         ids=$(tmux_do "$@")
-        if [ -n "$made" ]; then
+        if [ -n "$own" ]; then
             win=${ids% *}
             pane=${ids#* }
-            # The layout made again when a pane goes, as when one comes.
-            tmux_do set-option -w -t "$win" @claude-window "$n" \; \
-                set-option -w -t "$win" main-pane-width 60% \; \
-                set-hook -w -t "$win" pane-exited "select-layout -t $win"
+            tmux_do set-option -p -t "$pane" @claude-pane "$s"
         else
-            pane=$ids
+            if [ -n "$made" ]; then
+                win=${ids% *}
+                pane=${ids#* }
+                # The layout made again when a pane goes, as when one comes.
+                tmux_do set-option -w -t "$win" @claude-window "$n" \; \
+                    set-option -w -t "$win" main-pane-width 60% \; \
+                    set-hook -w -t "$win" pane-exited "select-layout -t $win"
+            else
+                pane=$ids
+            fi
+            tmux_do set-option -p -t "$pane" @claude-pane "$s" \; \
+                select-layout -t "$win" main-vertical
         fi
-        tmux_do set-option -p -t "$pane" @claude-pane "$s" \; \
-            select-layout -t "$win" main-vertical
     else
         # Not chained to the command, one of whose words could be a lone ;.
         tmux_do "$@"
@@ -978,7 +1028,8 @@ fork=
 multi=
 new=
 tmux=
-while getopts abdFf:hlmNnt opt; do
+layout_given=
+while getopts abdFf:hlmNnstw opt; do
     case $opt in
     a) attach=1 ;;
     b) batch=1 ;;
@@ -990,7 +1041,9 @@ while getopts abdFf:hlmNnt opt; do
     m) multi=1 ;;
     N) new=1 ;;
     n) mode=print ;;
+    s) layout=pane; layout_given=1 ;;
     t) tmux=1 ;;
+    w) layout=window; layout_given=1 ;;
     *) usage >&2; exit 2 ;;
     esac
 done
@@ -1015,13 +1068,16 @@ done
 shift $((OPTIND - 1))
 # -l runs nothing, so what changes a run has no place beside it.
 if [ -n "$list" ]; then
-    [ $# -eq 0 ] && [ -z "$attach$batch$detach$fork$multi$new$tmux" ] &&
+    [ $# -eq 0 ] &&
+        [ -z "$attach$batch$detach$fork$layout_given$multi$new$tmux" ] &&
         [ "$mode" = run ] || { usage >&2; exit 2; }
 fi
 # A new conversation and a copy of the last are two answers to one
-# question; -d only says how -t starts it, and -a goes there.
+# question; -d only says how -t starts it, and -a goes there; -s and -w
+# say where -t puts it.
 if { [ -n "$new" ] && [ -n "$fork" ]; } ||
-    { [ -n "$detach" ] && { [ -z "$tmux" ] || [ -n "$attach" ]; }; }; then
+    { [ -n "$detach" ] && { [ -z "$tmux" ] || [ -n "$attach" ]; }; } ||
+    { [ -n "$layout_given" ] && [ -z "$tmux" ]; }; then
     usage >&2
     exit 2
 fi
@@ -1035,6 +1091,12 @@ case $CLAUDE_SESSION_TMUX in
     err "CLAUDE_SESSION_TMUX is a tmux session's name, without ':' or '.'"
     ;;
 esac
+# Refused even when -s or -w decides, as a mistyped value would otherwise
+# go unseen until the option is left off.
+case ${CLAUDE_SESSION_LAYOUT-} in
+'' | window | pane) ;;
+*) err "CLAUDE_SESSION_LAYOUT is window or pane, not $CLAUDE_SESSION_LAYOUT" ;;
+esac
 
 # -m: several sessions, each started by a run of this script of its own,
 # in tmux without going there; a :LOCAL with the name before it.  Every one
@@ -1044,6 +1106,11 @@ if [ -n "$multi" ]; then
         [ $# -gt 0 ] || { usage >&2; exit 2; }
     self=$(self_path)
     flags=-bdt${new:+N}${fork:+F}
+    # Passed as an option, which the variable cannot override.
+    case $layout in
+    pane) flags=${flags}s ;;
+    *) flags=${flags}w ;;
+    esac
     [ "$mode" = run ] || flags=${flags}n
     # Every spec checked before any starts.
     for spec; do
