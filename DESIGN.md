@@ -63,21 +63,74 @@ checking the sysctl and the uid would cover two of them.
 
 ## zfs-snapshot: what expires, and when
 
-Run daily, it takes `dataset@YYYY-MM-DD`, then expires the snapshot from
-a week ago unless that was a Sunday, and every snapshot six months old.
+Run daily, it takes `dataset@YYYY-MM-DD`, then expires the snapshots a
+week old unless they are a Sunday's, and every snapshot six months old.
 So weekday snapshots live a week and Sunday ones six months.
+
+Two marks move with the date, one a week back and one six months back,
+and a run expires the dates each mark has passed since the last run:
+with `last` the last run and `today` this one, every date after
+`last` - 7 days up to `today` - 7 days that is not a Sunday, and every
+date after `last` - 6 months up to `today` - 6 months. The last run is
+read from the pool, not from a state file: it is the newest snapshot of
+the dataset itself named after a real date before today. A snapshot
+with any other name, or dated today or later, is neither a run nor
+anything to expire. Without one, the day before stands for it.
+
+Walking from the last run is what makes a missed day harmless: the host
+was off, cron skipped, and the next run expires what that day would
+have, however long the gap. Stopping at the last run's marks is as
+deliberate. What lies before them was that run's to expire, so a dated
+snapshot still there is one somebody kept, and a rule destroying
+everything older than the marks would take years of kept snapshots with
+it.
+
+The catch-up is capped: only a last run at most `-g` days back (6 by
+default) is walked from; further back, the run expires as from the day
+before and says on stderr which days it left. A dated snapshot alone
+cannot tell a missed week from a dataset this job never ran on: a
+replica received by `zfs recv`, a history kept by hand, a date set
+ahead by `-p` or a wrong clock. Measured on a backup host holding such
+replicas (2026-12-20), the uncapped walk would have destroyed snapshots
+on each of its 36 dated datasets, back to the only one some had, from
+2008; the daily rule destroyed none. Six is also the largest gap that
+keeps the week's mark before the last run, so a run never destroys the
+snapshot it took for the last run, and `-g` goes no higher: above, a
+second run the same day would count from an older snapshot and destroy
+what the first rightly kept.
+
+With `-r` the destroys reach the descendants, so each must hold today's
+snapshot before anything goes: a parent snapshot taken by an earlier
+run without `-r` makes the run skip `zfs snapshot -r`, and would
+otherwise let the children's old snapshots expire with no replacement.
+Whether a snapshot is there to destroy is read from one listing with a
+shell test, not asked of zfs or grep each time: a failing call would
+pass for "none there" and leave the snapshot for ever.
 
 "Six months before" clamps the day to the target month (31 August minus
 six months is 28 February), so consecutive days do not map to
 consecutive days: 2026-02-28 maps to 2025-08-28 and 2026-03-01 to
-2025-09-01. Each run therefore expires every date the six-month mark has
-passed since the day before, not one date, and nothing falls between two
-runs.
+2025-09-01. The six-month walk therefore covers every date the mark has
+passed, not one date per day, and nothing falls between two runs.
+
+If the snapshots cannot be listed the last run is unknown, and the run
+fails without expiring anything.
 
 The snapshot comes first, and if it fails nothing expires, so an old
 snapshot never goes before its replacement exists. A snapshot already
 taken today is not an error, so a re-run is harmless. A destroy is tried
 only for a snapshot that exists.
+
+`-p DATE` prunes only: it runs DATE's expiries and takes no snapshot. A
+replay of a missed day that took one would name today's data after
+that day, and a Sunday's would be kept six months as that day's. The
+day a test needs is given through date(1) instead, by a stand-in in
+`tests/fake`.
+
+There is one rule and no profile option: an option choosing among one
+value chose nothing. Profiles of their own (other periods, other
+counts) would come back as an option, under a letter `-p` no longer
+offers.
 
 
 ## zfs-prune-snapshots: one range per dataset

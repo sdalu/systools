@@ -88,6 +88,9 @@ list)
         has "$target" ||
             { printf "cannot open '%s'\n" "$target" >&2; exit 1; }
         printf '%s\n' "$target"
+        # with -r, the descendant datasets too
+        [ "$recursive" -eq 0 ] ||
+            awk -v ds="$target" 'index($0, ds "/") == 1 && !index($0, "@")' "$st"
         ;;
     esac
     ;;

@@ -121,9 +121,6 @@ line per check.
   `Claude session:` line of `CLAUDE.md`. A session never started is
   found by name from elsewhere only under the roots (`~/Repos` by
   default, one level deep) or in the table.
-- `zfs-snapshot` expires only what fell due since the day before. A day
-  the job did not run leaves that day's expiries undone;
-  `zfs-snapshot -t YYYY-MM-DD dataset` replays it.
 - `low-priority` gets the idle class on FreeBSD only for root, unless
   `security.bsd.unprivileged_idprio=1`; otherwise it runs under plain
   `nice`. On Linux, `ionice -c 3` has an effect only with the BFQ or CFQ

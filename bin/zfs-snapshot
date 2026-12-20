@@ -1,15 +1,24 @@
 #!/bin/sh
 # zfs-snapshot — take today's snapshot of a dataset and expire old ones
-# usage: zfs-snapshot [-r] [-p profile] [-t date] [-n] [-v] [-D] dataset
+# usage: zfs-snapshot [-nrv] [-g days] [-p date] dataset
 #
 # Meant to run once a day.  Snapshots are named after the date
-# (dataset@YYYY-MM-DD).  Profile "default", the only one:
-#   - take today's snapshot;
-#   - destroy the one from 7 days ago, unless it is a Sunday's;
+# (dataset@YYYY-MM-DD).  The rule:
+#   - take today's snapshot (not with -p, which prunes only);
+#   - destroy those 7 days old, unless they are a Sunday's;
 #   - destroy those 6 months old, so Sunday snapshots expire then.
+# Both marks are walked from the last run, the newest dated snapshot
+# before today's, so a day without a run leaves nothing behind -- when
+# that run is at most -g days back (6 by default).  Further back, or
+# with no such snapshot, the walk starts from yesterday and a warning
+# names the days left: a dated snapshot that old is as likely one this
+# job never took (received, kept by hand) as a long outage, and the
+# catch-up would destroy it.  With a gap of 6 days or less the week's
+# mark stays before the last run, which is never destroyed.  Nothing
+# older than what the last run had to expire is ever destroyed.
 # Six months back from consecutive days is not always consecutive
 # (2026-03-01 maps to 2025-09-01, the day before to 2025-08-28), so
-# every date the 6-month mark moved past since yesterday is destroyed.
+# every date the 6-month mark moved past is destroyed, not one a day.
 # Exit status: 0 success, 1 failure, 2 usage error.
 # 'local' is not POSIX, but every shell this runs under has it
 # shellcheck disable=SC3043
@@ -24,13 +33,15 @@ PATH=$PATH:/sbin:/usr/sbin
 
 usage() {
     cat <<EOF
-usage: $prog [-r] [-p profile] [-t date] [-n] [-v] [-D] dataset
-  -r          snapshot and destroy recursively
-  -p profile  snapshotting profile (default: default)
-  -t date     act as if today were DATE (YYYY-MM-DD)
+usage: $prog [-nrv] [-g days] [-p date] dataset
+  -g days     catch up missed runs when the last is at most DAYS back,
+              0 to 6 (default: 6)
   -n          dry run: show what would be done
-  -v          report snapshots created and destroyed
-  -D          also report the commands run and snapshots skipped
+  -p date     prune only, as if today were DATE (YYYY-MM-DD): no snapshot
+  -r          snapshot and destroy recursively
+  -v          report snapshots created and destroyed; -vv also the
+              commands that change something and the snapshots there
+              were none of
   -h          show this help
   -V          show version
 EOF
@@ -45,7 +56,7 @@ info() {
 }
 
 debug() {
-    [ "$debug" -eq 0 ] || log "$*"
+    [ "$verbose" -lt 2 ] || log "$*"
 }
 
 die() {
@@ -158,9 +169,25 @@ create() {
     run "$@" -- "$snap"
 }
 
+# True when the list $2, a name a line, holds the name $1; a shell test,
+# so that no command failing can pass for the name not being there.
+listed() {
+    case "
+$2
+" in
+    *"
+$1
+"*) return 0 ;;
+    esac
+    return 1
+}
+
+# Destroy one of the dataset's snapshots when $snapshots, the listing
+# taken once, has it: a zfs call per snapshot that failed would read as
+# none to destroy, and leave it for ever.
 destroy() {
     local snap="$dataset@$1"
-    if ! snapshot_exists "$snap"; then
+    if ! listed "$snap" "$snapshots"; then
         debug "no $snap to destroy"
         return 0
     fi
@@ -170,21 +197,45 @@ destroy() {
     run "$@" -- "$snap"
 }
 
+# Print the day number of the last run before day number $1: the
+# newest snapshot of the dataset itself, in $snapshots, named after a
+# real date earlier than that day.  Print nothing when there is none.
+last_run() {
+    local names name snap d
+    # Newest name first, so the first date that qualifies is the answer
+    # and the older ones, however many, cost no arithmetic.
+    names=$(printf '%s\n' "$snapshots" | LC_ALL=C sort -r) || return 1
+    while IFS= read -r name; do
+        case $name in
+        "$dataset@"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+        *) continue ;;
+        esac
+        snap=${name#"$dataset@"}
+        d=$(day_of "$snap")
+        [ "$d" -lt "$1" ] || continue
+        # 2026-02-31 has the shape of a date and is not one
+        [ "$(date_of "$d")" = "$snap" ] || continue
+        printf '%s\n' "$d"
+        return 0
+    done <<EOF
+$names
+EOF
+}
+
 recursive=0
-profile=default
+gap_max=6
 today=
+prune_only=0
 dry_run=0
 verbose=0
-debug=0
 
-while getopts rp:t:nvDhV opt; do
+while getopts g:np:rvhV opt; do
     case $opt in
-    r) recursive=1 ;;
-    p) profile=$OPTARG ;;
-    t) today=$OPTARG ;;
+    g) gap_max=$OPTARG ;;
     n) dry_run=1 ;;
-    v) verbose=1 ;;
-    D) verbose=1; debug=1 ;;
+    p) today=$OPTARG; prune_only=1 ;;
+    r) recursive=1 ;;
+    v) verbose=$((verbose + 1)) ;;
     h) usage; exit 0 ;;
     V) printf '%s %s\n' "$prog" "$version"; exit 0 ;;
     *) usage >&2; exit 2 ;;
@@ -197,13 +248,20 @@ if [ "$#" -ne 1 ]; then
 fi
 dataset=$1
 
-case $profile in
-default) ;;
-*) log "unsupported profile: $profile"; exit 2 ;;
+# Above 6 days the week's mark reaches the last run, which a run would
+# then destroy, and a second run would count from an older one.
+case $(decimal "$gap_max") in
+[0-6]) gap_max=$(decimal "$gap_max") ;;
+*) log "-g takes 0 to 6 days: $gap_max"; exit 2 ;;
 esac
 
-[ -n "$today" ] || today=$(date +%Y-%m-%d)
+# An empty -p is no date, not today.
+if [ "$prune_only" -eq 0 ]; then
+    today=$(date +%Y-%m-%d)
+fi
 case $today in
+# The calendar arithmetic needs the year 0 behind it.
+0000-*) log "no date before 0001-01-01: $today"; exit 2 ;;
 [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
 *) log "date must be YYYY-MM-DD: $today"; exit 2 ;;
 esac
@@ -213,22 +271,71 @@ if [ "$(date_of "$day")" != "$today" ]; then
     exit 2
 fi
 
-zfs list -H -o name -- "$dataset" > /dev/null 2>&1 ||
-    die "dataset doesn't exist: $dataset"
-debug "using profile $profile, today is $today"
+# zfs says why on stderr: no such dataset, or zfs itself failing.
+zfs list -H -o name -- "$dataset" > /dev/null ||
+    die "cannot query dataset $dataset"
+debug "today is $today"
 
 # A failed snapshot leaves the old ones alone, so nothing expires
-# without its replacement.
-create "$today" || die "failed to create $dataset@$today"
+# without its replacement.  -p takes none: a snapshot named after
+# another day than the one it holds is never what is wanted.
+if [ "$prune_only" -eq 0 ]; then
+    create "$today" || die "failed to create $dataset@$today"
+fi
+
+# With -r the destroys reach the descendants, so each must hold today's
+# snapshot too: a parent taken by an earlier run without -r, which
+# create() then skips, leaves them without.
+if [ "$recursive" -eq 1 ] && [ "$prune_only" -eq 0 ] && [ "$dry_run" -eq 0 ]
+then
+    datasets=$(zfs list -H -o name -t filesystem,volume -r -- "$dataset") ||
+        die "cannot list the datasets under $dataset"
+    taken=$(zfs list -H -t snapshot -o name -r -- "$dataset") ||
+        die "cannot list the snapshots under $dataset"
+    missing=0
+    while IFS= read -r ds; do
+        [ -n "$ds" ] || continue
+        listed "$ds@$today" "$taken" && continue
+        log "$ds has no snapshot $today"
+        missing=1
+    done <<EOF
+$datasets
+EOF
+    [ "$missing" -eq 0 ] ||
+        die "not expiring under $dataset: take today's snapshots first"
+fi
+
+# Each mark is walked from where the last run left it: the days
+# without a run are expired too, and nothing from further back, where
+# the snapshots left are ones somebody kept.
+snapshots=$(zfs list -H -t snapshot -o name -d 1 -- "$dataset") ||
+    die "cannot list the snapshots of $dataset"
+last=$(last_run "$day") || die "cannot sort the snapshots of $dataset"
+# A gap of one day is a run every day, which yesterday's walk covers.
+if [ -n "$last" ] && [ $((day - last)) -gt 1 ] &&
+    [ $((day - last)) -gt "$gap_max" ]; then
+    log "last run $(date_of "$last") is $((day - last)) days back, more" \
+        "than -g $gap_max: expiries due $(date_of $((last + 1))) to" \
+        "$(date_of $((day - 1))) not caught up"
+    last=$((day - 1))
+elif [ -n "$last" ]; then
+    debug "last run was $(date_of "$last")"
+else
+    last=$((day - 1))
+    debug "no earlier dated snapshot, expiring as from $(date_of "$last")"
+fi
 
 status=0
 
-week_ago=$((day - 7))
-if [ "$(weekday_of "$week_ago")" -ne 0 ]; then
-    destroy "$(date_of "$week_ago")" || status=1
-fi
+expired=$((last - 7))
+until_day=$((day - 7))
+while [ "$expired" -lt "$until_day" ]; do
+    expired=$((expired + 1))
+    [ "$(weekday_of "$expired")" -ne 0 ] || continue
+    destroy "$(date_of "$expired")" || status=1
+done
 
-expired=$(months_before $((day - 1)) 6)
+expired=$(months_before "$last" 6)
 until_day=$(months_before "$day" 6)
 while [ "$expired" -lt "$until_day" ]; do
     expired=$((expired + 1))

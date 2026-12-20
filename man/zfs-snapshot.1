@@ -1,4 +1,4 @@
-.Dd October 18, 2026
+.Dd December 20, 2026
 .Dt ZFS-SNAPSHOT 1
 .Os
 .Sh NAME
@@ -6,9 +6,9 @@
 .Nd take today's dated snapshot of a dataset and expire old ones
 .Sh SYNOPSIS
 .Nm
-.Op Fl Dnrv
-.Op Fl p Ar profile
-.Op Fl t Ar date
+.Op Fl nrv
+.Op Fl g Ar days
+.Op Fl p Ar date
 .Ar dataset
 .Nm
 .Fl h | Fl V
@@ -18,56 +18,97 @@ is meant to run once a day, from
 .Xr cron 8 .
 It takes the snapshot
 .Ar dataset Ns @ Ns Ar YYYY-MM-DD
-for today, then destroys the snapshot taken a week ago, unless that
-day was a Sunday, and every snapshot six months old.
+for today, then destroys the snapshots a week old, unless they are a
+Sunday's, and every snapshot six months old.
 So a weekday's snapshot lives a week, and a Sunday's six months.
+.Pp
+What is due is counted from the last run, not from the day before.
+The last run is the newest snapshot of
+.Ar dataset
+itself that is named after a date earlier than today; a snapshot with
+any other name is not looked at, and never destroyed.
+A run destroys every date but a Sunday that became a week old since
+the last run, and every date that became six months old since then.
+So a day the job did not run leaves nothing behind: the next run
+does its share, when the last run is at most
+.Fl g
+days back.
+Further back, the run expires as from the day before and warns on
+stderr, naming the days left: a dated snapshot that old is as likely
+one this job never took, received from elsewhere or kept by hand, and
+catching up would destroy it.
+Nothing older than what the last run had to destroy is touched, so a
+dated snapshot kept on purpose from before stays.
+When
+.Ar dataset
+has no dated snapshot earlier than today, the day before stands for
+the last run.
 .Pp
 Six months before is taken with the day clamped to the length of the
 month it lands in: 31 August less six months is 28 February.
 Consecutive days therefore do not map to consecutive days: 2026-02-28
 maps to 2025-08-28, and 2026-03-01 to 2025-09-01.
-Each run destroys every date the six-month mark has moved past since
-the day before, not one date, so no snapshot falls between two runs.
+Every date the six-month mark has moved past is destroyed, not one
+date a day, so no snapshot falls between two runs.
 .Pp
 The snapshot comes first, and when it fails nothing is destroyed, so an
 old snapshot never goes before its replacement exists.
 A snapshot already taken today is not an error, and the expiry still
 runs, so running again is harmless.
-A snapshot is destroyed only when it exists; a destroy that fails does
-not stop the others.
+A snapshot is destroyed only when the dataset's snapshots, listed once,
+include it; a destroy that fails does not stop the others.
 Dates are worked out by arithmetic, not by
 .Xr date 1 ,
 which is asked for nothing but today.
 .Sh OPTIONS
-.Bl -tag -width "-p profile"
-.It Fl D
-Report the commands run and the snapshots there were none of to
-destroy, as well as what
-.Fl v
-reports.
+.Bl -tag -width "-g days"
+.It Fl g Ar days
+Catch up the runs missed since the last one when it is at most
+.Ar days
+back, from 0 to 6; the default is 6.
+A run every day is one day back, so 0 and 1 catch nothing up.
+No more than 6, since a week back a run would destroy the snapshot it
+took for the last run, and a second run would count from an older one.
 .It Fl h
 Print the usage and exit.
 .It Fl n
 A dry run: show each
 .Xr zfs 8
 command that would change something, and run none.
-.It Fl p Ar profile
-The snapshotting profile; the only one, and the default, is
-.Ql default ,
-the rule above.
-.It Fl r
-Take and destroy the snapshots recursively, the dataset's descendants
-with it.
-.It Fl t Ar date
-Act as if today were
+.It Fl p Ar date
+Prune only: destroy what is due as if today were
 .Ar date ,
 given as
 .Ar YYYY-MM-DD ,
-for instance to replay a day the job did not run.
+and take no snapshot, since one named after
+.Ar date
+would hold today's data.
+The last run is then the newest dated snapshot earlier than
+.Ar date ,
+and a later one is left alone.
+It replays a day the job did not run, beyond what
+.Fl g
+catches up, or shows with
+.Fl n
+what a day would destroy.
+.It Fl r
+Take and destroy the snapshots recursively, the dataset's descendants
+with it.
+Before destroying, each descendant must hold today's snapshot: one
+without, a parent's snapshot taken by an earlier run without
+.Fl r ,
+stops the run with exit status 1, nothing destroyed.
 .It Fl V
 Print the version and exit.
 .It Fl v
-Report each snapshot created and destroyed.
+Report each snapshot created and destroyed, by the dataset's name;
+with
+.Fl r
+the descendants' go unnamed with it.
+Given twice, also each
+.Xr zfs 8
+command that changes something, the last run the expiry is counted
+from and the snapshots there were none of to destroy.
 .El
 .Pp
 Reports go to stderr.
@@ -86,17 +127,21 @@ and an unprivileged Linux user's leave them out.
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact
 .It 0
-Today's snapshot exists, and every snapshot due was destroyed.
+Today's snapshot exists, unless
+.Fl p ,
+and every snapshot due was destroyed.
 .It 1
-The dataset does not exist, or the snapshot could not be taken, and
-nothing was destroyed; or a snapshot due could not be destroyed, after
-the others were tried.
+The dataset could not be queried, as missing or with zfs failing, the
+snapshot could not be taken, a descendant lacks it under
+.Fl r ,
+or the snapshots could not be listed, and nothing was destroyed; or a
+snapshot due could not be destroyed, after the others were tried.
 .It 2
-A usage error: a profile other than
-.Ql default ,
-or a
-.Fl t
-that is not a date, among them.
+A usage error: a
+.Fl g
+that is not 0 to 6, or a
+.Fl p
+that is not a date from 0001-01-01, an empty one included, among them.
 .El
 .Sh EXAMPLES
 The daily job, in root's crontab:
@@ -104,9 +149,9 @@ The daily job, in root's crontab:
 15 3 * * * zfs-snapshot -r tank/home
 .Ed
 .Pp
-What the run of 1 March 2026 would do, done again by hand:
+What a run on 1 March 2026 would do to the pool as it stands:
 .Bd -literal -offset indent
-# zfs-snapshot -n -t 2026-03-01 tank/home
+# zfs-snapshot -n -p 2026-03-01 tank/home
 .Ed
 .Sh SEE ALSO
 .Xr zfs-prune-snapshots 1 ,
@@ -114,10 +159,22 @@ What the run of 1 March 2026 would do, done again by hand:
 .Xr zfs-destroy 8 ,
 .Xr zfs-snapshot 8
 .Sh CAVEATS
-Each run expires only what fell due since the day before: a day the
-job did not run leaves that day's expiries undone, and
-.Ql zfs-snapshot -t YYYY-MM-DD dataset
-replays it.
+A destroy that fails is not tried again by the next run, which walks
+only what fell due since: a weekday's snapshot stays until its six
+months are up, a six-month one for good.
+The exit status 1 says so, and
+.Ql zfs-snapshot -p YYYY-MM-DD dataset ,
+with the run's own
+.Fl r
+and
+.Fl g ,
+tries that day again.
+.Pp
+Two runs at once on one dataset are not kept apart: both may find
+today's snapshot missing, and the one whose
+.Ql zfs snapshot
+then fails exits 1 without expiring anything.
+Run it from one job.
 .Pp
 OpenZFS has a page of the same name in section 8, for
 .Ql zfs snapshot ;

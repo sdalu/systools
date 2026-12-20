@@ -1,0 +1,8 @@
+#!/bin/sh
+# date: $FAKE_TODAY answers "+%Y-%m-%d", so a test can choose the day a
+# tool takes for today; anything else is the real one.
+if [ "$*" = +%Y-%m-%d ] && [ -n "${FAKE_TODAY-}" ]; then
+    printf '%s\n' "$FAKE_TODAY"
+    exit 0
+fi
+PATH=$ORIG_PATH exec date "$@"
