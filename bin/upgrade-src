@@ -122,7 +122,9 @@
 # rootdev: after a fallback it boots the default boot environment.
 #
 # With -C, the root pool is checkpointed just before the first install
-# step (with -B, before the boot environment is made): "Rewind ZFS
+# step, after the boot environment of the day is offered, which it adds
+# to rather than replaces
+# (with -B, before the boot environment is made): "Rewind ZFS
 # Checkpoint" in the boot menu then takes the whole pool back to it,
 # losing what was written since, /home included.  A pool holds one
 # checkpoint, so a run finding one stops before the build; -K
@@ -2333,14 +2335,13 @@ if [ "$RESUME_ETC" = yes ]; then
 	say "earlier run: no boot environment, no install step"
 fi
 
-# The rollback point is offered before the install questions: it must
-# hold the system as no install step has touched it yet.  With -C the
-# pool's checkpoint is that point, and no boot environment is offered.
-if [ "$RESUME_ETC" = yes ]; then
-	:
-elif [ "$CHECKPOINT" = yes ]; then
-	take_checkpoint
-elif command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
+# The rollback points come before the install questions: they must hold
+# the system as no install step has touched it yet.  The boot
+# environment of the day is offered, -C or not; -C's checkpoint comes
+# after it, the last step before installing, so that rewinding the pool
+# keeps that boot environment.
+if [ "$RESUME_ETC" = no ] \
+   && command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
 	log "Boot environment"
 	_be="$(uname -r)-pre-upgrade-$(date +%Y%m%d)"
 	if bectl list -H 2>/dev/null \
@@ -2355,6 +2356,7 @@ elif command -v bectl >/dev/null 2>&1 && bectl list >/dev/null 2>&1; then
 		    && run bectl create "$_be"
 	fi
 fi
+[ "$RESUME_ETC" = yes ] || [ "$CHECKPOINT" = no ] || take_checkpoint
 
 if [ "$RESUME_ETC" = no ]; then
 	log "Kernel installation"

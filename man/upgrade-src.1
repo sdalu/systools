@@ -80,7 +80,9 @@ then
 .Cm buildkernel .
 .It boot environment
 On a ZFS root with boot environments, offer one of the day as a
-rollback point, before any install question.
+rollback point, before any install question; with
+.Fl C ,
+the pool is checkpointed after it.
 .It installkernel
 The old kernel goes to
 .Pa /boot/kernel.old .
@@ -187,7 +189,9 @@ since writing EFI variables has made some machines unbootable.
 .Ss Pool checkpoint
 With
 .Fl C ,
-the root pool is checkpointed just before the first install step
+the root pool is checkpointed just before the first install step,
+after the boot environment of the day is offered, which it adds to
+rather than replaces
 (with
 .Fl B ,
 before the boot environment is made).
