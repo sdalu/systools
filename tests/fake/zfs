@@ -2,9 +2,19 @@
 # zfs: a pool held in $ZFS_STATE, one line per dataset ("tank/fs") or
 # snapshot ("tank/fs@name"), snapshots oldest first.  Calls that change
 # the pool are logged to $ZFS_LOG; a call whose arguments match the glob
-# $ZFS_FAIL fails.
+# $ZFS_FAIL fails.  The PATH it was run with goes to $ZFS_PATH_SEEN, when
+# set, so a test can see a tool reach this one before any real zfs.
+# As real zfs does: a dataset's snapshots list oldest first, in the order
+# taken (the pool file's); -S createtxg lists them newest first, and
+# -S creation by creation time in whole seconds, newest first, a tie in
+# the order taken.  Creation times come from $ZFS_CREATION, lines
+# "SNAPSHOT SECONDS", a snapshot not there taking its line number, so
+# that two can share a second.  A snapshot named alone lists itself;
+# snapshot -r takes the descendants' too; destroy -n prints the
+# snapshots it would destroy, one a line, with -v only.
 set -eu
 st=$ZFS_STATE
+[ -z "${ZFS_PATH_SEEN-}" ] || printf '%s\n' "$PATH" > "$ZFS_PATH_SEEN"
 
 for target; do :; done
 case " $* " in
@@ -29,17 +39,48 @@ list)
     case " $* " in
     *" -t snapshot "*)
         case $target in
-        *@*) has "$target" ;;
+        *@*)
+            has "$target" || exit 1
+            printf '%s\n' "$target"
+            ;;
         *)
             has "$target" ||
                 { printf "cannot open '%s'\n" "$target" >&2; exit 1; }
-            # newest first, as -S creation asks
-            awk -v ds="$target" -v r="$recursive" '
+            case " $* " in
+            *" -S creation "*) order=creation ;;
+            *" -S createtxg "*) order=txg ;;
+            *" -S "*)
+                printf 'zfs (fake): unexpected sort: %s\n' "$*" >&2
+                exit 2
+                ;;
+            *) order=taken ;;
+            esac
+            awk -v ds="$target" -v r="$recursive" -v order="$order" '
+                FILENAME != pool { when[$1] = $2; next }
                 index($0, ds "@") == 1 ||
                 (r && index($0, ds "/") == 1 && index($0, "@")) {
                     line[++n] = $0
+                    t[n] = ($0 in when) ? when[$0] : FNR
                 }
-                END { while (n) print line[n--] }' "$st"
+                END {
+                    if (order == "taken") {
+                        for (i = 1; i <= n; i++) print line[i]
+                        exit
+                    }
+                    if (order == "txg") {
+                        while (n) print line[n--]
+                        exit
+                    }
+                    # newest second first; within one, the order taken
+                    for (i = 1; i <= n; i++) {
+                        best = 0
+                        for (j = 1; j <= n; j++)
+                            if (!(j in done) &&
+                                (!best || t[j] > t[best])) best = j
+                        done[best] = 1
+                        print line[best]
+                    }
+                }' pool="$st" "${ZFS_CREATION:-/dev/null}" "$st"
             ;;
         esac
         ;;
@@ -58,11 +99,33 @@ snapshot)
         exit 1
     fi
     printf '%s\n' "$target" >> "$st"
+    if [ "$recursive" -eq 1 ]; then
+        ds=${target%%@*}
+        awk -v ds="$ds" 'index($0, ds "/") == 1 && !index($0, "@")' "$st" |
+            while IFS= read -r child; do
+                printf '%s@%s\n' "$child" "${target#*@}" >> "$st"
+            done
+    fi
     ;;
 destroy)
     case " $* " in
     *" -n "*)
-        printf 'would destroy %s\n' "$target"
+        case " $* " in
+        *" -v "*) ;;
+        *) exit 0 ;;
+        esac
+        ds=${target%%@*}
+        snap=${target#*@}
+        case $snap in
+        %*)
+            awk -v ds="$ds" -v upto="${snap#%}" '
+                !done && index($0, ds "@") == 1 {
+                    print "would destroy " $0
+                    if ($0 == ds "@" upto) done = 1
+                }' "$st"
+            ;;
+        *) printf 'would destroy %s\n' "$target" ;;
+        esac
         exit 0
         ;;
     esac

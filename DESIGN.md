@@ -84,7 +84,12 @@ only for a snapshot that exists.
 
 The snapshots of each dataset are listed newest first, and everything
 from the oldest through the (N+1)-th newest goes in one
-`zfs destroy dataset@%snapshot`. One call per dataset, rather than one
+`zfs destroy dataset@%snapshot`. Newest first is `-S createtxg`, not
+`-S creation`: the range runs in createtxg order, and creation time has
+one-second resolution, a tie listing the older snapshot first (OpenZFS
+`cmd/zfs/zfs_iter.c` falls back to ascending createtxg, unreversed). Two
+snapshots of one second then put the cut past the newest, and with
+`-k 1` the range took every snapshot. One call per dataset, rather than one
 per snapshot, keeps a prune of hundreds of snapshots to one command and
 one failure to report. With `-r`, every descendant is pruned as its own
 dataset and keeps its own N.

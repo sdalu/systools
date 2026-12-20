@@ -4,7 +4,10 @@
 #
 # For each dataset (and with -r each of its descendants, taken one by
 # one) the newest NUMBER snapshots are kept and every older one is
-# destroyed, in one `zfs destroy dataset@%snapshot` range.
+# destroyed, in one `zfs destroy dataset@%snapshot` range.  Newest is by
+# createtxg, the order the snapshots were taken, which is the range's
+# own: creation time counts whole seconds, and two snapshots of one
+# second would list the older first and move the cut past the newest.
 # Exit status: 0 success, 1 a dataset failed, 2 usage error.
 # 'local' is not POSIX, but every shell this runs under has it
 # shellcheck disable=SC3043
@@ -59,7 +62,7 @@ cutoffs() {
 
 prune() {
     local dataset="$1" list plan count snap ds
-    set -- -H -t snapshot -S creation -o name
+    set -- -H -t snapshot -S createtxg -o name
     if [ "$recursive" -eq 1 ]; then
         set -- "$@" -r
     else
@@ -69,7 +72,12 @@ prune() {
         warn "failed to retrieve snapshots ($dataset)"
         return 1
     fi
-    plan=$(printf '%s\n' "$list" | cutoffs)
+    # The pipeline's status is awk's: a plan not worked out is a failure,
+    # not a dataset with nothing to prune.
+    if ! plan=$(printf '%s\n' "$list" | cutoffs); then
+        warn "failed to plan the prune ($dataset)"
+        return 1
+    fi
 
     while read -r count snap; do
         [ -n "$snap" ] || continue

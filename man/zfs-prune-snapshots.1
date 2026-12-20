@@ -15,8 +15,12 @@
 .Nm
 keeps the newest
 .Ar number
-snapshots of each dataset named, by creation time, and destroys every
-older one.
+snapshots of each dataset named, in the order they were taken, and
+destroys every older one.
+The order is the snapshots'
+.Sy createtxg ,
+not their creation time, which counts whole seconds: two snapshots
+taken in one second would otherwise put the cut past the newest.
 The snapshots of a dataset are destroyed in one
 .Ql zfs destroy dataset@%snapshot
 range, from the oldest through the newest that goes, so a prune of
@@ -98,3 +102,9 @@ What it would destroy, without destroying it:
 .Xr zfs-snapshot 1 ,
 .Xr zfs 8 ,
 .Xr zfs-destroy 8
+.Sh CAVEATS
+A range destroy is all or nothing: one snapshot in it that is held, or
+has a clone, stops the whole range, and the dataset is left unpruned
+by every run, exit status 1, until it is released or
+.Fl d
+is given.

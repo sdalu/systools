@@ -55,7 +55,10 @@ pool $five
 run zfs-prune-snapshots -n -v tank/a
 check_rc 0 "dry run: succeeds"
 check_eq "$(state)" "$five " "dry run: nothing destroyed"
-check_in "$out" "would destroy tank/a@%s4" "dry run: shows the range"
+check_eq "$out" "would destroy tank/a@s1
+would destroy tank/a@s2
+would destroy tank/a@s3
+would destroy tank/a@s4" "dry run: zfs shows each snapshot of the range (-n -v passed)"
 check_in "$err" "would destroy 4, up to s4" "dry run: -v says would, not did"
 
 pool tank/a tank/b tank/a@s1 tank/a@s2 tank/b@t1 tank/b@t2
@@ -82,5 +85,74 @@ for args in '-k x tank/a' '-k -1 tank/a' '-k 1x tank/a' '' '--keep=2 tank/a' \
     check_rc 2 "refuses [$args] as a usage error"
     check_eq "$(state)" "$five " "refuses [$args]: nothing destroyed"
 done
+
+# Two snapshots taken in the same second: creation time cannot order
+# them, and zfs lists a tie in the order taken, older first, under
+# -S creation.  The newest is the last taken, s3, which must stay.
+pool tank/a tank/a@s1 tank/a@s2 tank/a@s3
+printf "tank/a@s1 100\ntank/a@s2 200\ntank/a@s3 200\n" > "$tmp/creation"
+export ZFS_CREATION="$tmp/creation"
+run zfs-prune-snapshots tank/a
+unset ZFS_CREATION
+check_eq "$(state)" "tank/a tank/a@s3 " \
+    "same second: the last taken is kept, the others go"
+
+# A plan that cannot be worked out (awk failing) is a failure, not a
+# dataset with nothing to prune.
+mkdir -p "$tmp/awkshim"
+cat > "$tmp/awkshim/awk" <<SHIM
+#!/bin/sh
+case "\$*" in *keep=*) echo "awk: failing" >&2; exit 1 ;; esac
+exec $(command -v awk) "\$@"
+SHIM
+chmod +x "$tmp/awkshim/awk"
+# shellcheck disable=SC2086
+pool $five
+PATH=$tmp/awkshim:$PATH
+run zfs-prune-snapshots tank/a
+PATH=${PATH#"$tmp/awkshim:"}
+check_rc 1 "the plan failing: exit 1"
+check_in "$err" "failed to plan the prune (tank/a)" "the plan failing: named"
+check_eq "$(state)" "$five " "the plan failing: nothing destroyed"
+
+# -v reports what each dataset lost; without it, a run is silent.
+# shellcheck disable=SC2086
+pool $five
+run zfs-prune-snapshots -v tank/a
+check_in "$err" "tank/a: destroyed 4, up to s4" "-v: the count and the cut"
+# shellcheck disable=SC2086
+pool $five
+run zfs-prune-snapshots tank/a
+check_eq "$err" "" "no -v: silent"
+check_eq "$out" "" "no -v: nothing on stdout"
+
+# Without -r a descendant's snapshots are not the dataset's to prune.
+pool tank/a tank/a/b tank/a@s1 tank/a/b@x1 tank/a@s2 tank/a/b@x2
+run zfs-prune-snapshots tank/a
+check_eq "$(state)" "tank/a tank/a/b tank/a/b@x1 tank/a@s2 tank/a/b@x2 " \
+    "no -r: the descendants' snapshots stay"
+
+# A dataset with no snapshot: nothing to destroy, even keeping none.
+pool tank/a
+run zfs-prune-snapshots -k 0 tank/a
+check_rc 0 "no snapshots, keep 0: succeeds"
+check_eq "$(cat "$ZFS_LOG")" "" "no snapshots, keep 0: no destroy run"
+
+# An empty -k is no number, not every snapshot.
+# shellcheck disable=SC2086
+pool $five
+run zfs-prune-snapshots -k '' tank/a
+check_rc 2 "-k '': a usage error"
+check_eq "$(state)" "$five " "-k '': nothing destroyed"
+
+# zfs is reached through the tests' stand-in first: the tool adds the
+# sbin directories after the PATH it is given, never before.
+# shellcheck disable=SC2086
+pool $five
+export ZFS_PATH_SEEN="$tmp/path-seen"
+run zfs-prune-snapshots tank/a
+unset ZFS_PATH_SEEN
+check_eq "$(cut -d: -f1 < "$tmp/path-seen")" "$fakes" \
+    "PATH: the stand-in still first when zfs runs"
 
 finish
