@@ -311,8 +311,8 @@ find_dir() {
     for f in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
         [ -f "$f" ] || continue
         grep -qF "\"name\":\"$1\"" -- "$f" || continue
-        pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$f")
-        if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+        pid=$(registry_pid "$f")
+        if [ -n "$pid" ]; then
             sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p' "$f"
             return 0
         fi
@@ -373,10 +373,7 @@ live() {
     for f in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
         [ -f "$f" ] || continue
         grep -q '"nameSource":"derived"' -- "$f" && continue
-        pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$f")
-        if [ -z "$pid" ] || ! kill -0 "$pid" 2> /dev/null; then
-            continue
-        fi
+        [ -n "$(registry_pid "$f")" ] || continue
         # The registry ends without a newline, which sed passes on.
         f=$(sed -n 's/.*"name":"\([^"]*\)".*"cwd":"\([^"]*\)".*/\1	\2/p
             s/.*"cwd":"\([^"]*\)".*"name":"\([^"]*\)".*/\2	\1/p' "$f" |
@@ -409,12 +406,36 @@ activity() {
     for f in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
         [ -f "$f" ] || continue
         grep -qF "\"name\":\"$1\"" -- "$f" || continue
-        pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$f")
-        if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+        pid=$(registry_pid "$f")
+        if [ -n "$pid" ]; then
             sed -n 's/.*"status":"\([^"]*\)".*/\1/p' "$f"
             return 0
         fi
     done
+}
+
+# registry_pid FILE — the pid of the Claude Code session the registry
+# record FILE describes, when it runs: a live pid, and when the record
+# says when it started, a process no younger than that, give or take a
+# minute.  A Claude that died without removing its record leaves a pid
+# another process may since have taken, which would pass for it.  When ps
+# cannot say how old the process is, the live pid is taken.
+registry_pid() {
+    local pid started age
+    pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$1")
+    [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null || return 0
+    started=$(sed -n 's/.*"startedAt":\([0-9][0-9]*\).*/\1/p' "$1")
+    age=$(ps -p "$pid" -o etimes= 2> /dev/null | tr -d ' ') || age=
+    case $started:$age in
+    ????*:[0-9]*)
+        case $age in *[!0-9]*) ;; *)
+            [ $(($(date +%s) - age)) -le $((${started%???} + 60)) ] ||
+                return 0
+            ;;
+        esac
+        ;;
+    esac
+    printf '%s\n' "$pid"
 }
 
 # holder NAME — the pid of the live claude-session holding NAME.lock in
@@ -444,8 +465,8 @@ running_pid() {
     for f in "$CLAUDE_CONFIG_DIR"/sessions/*.json; do
         [ -f "$f" ] || continue
         grep -qF "\"name\":\"$1\"" -- "$f" || continue
-        pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$f")
-        if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+        pid=$(registry_pid "$f")
+        if [ -n "$pid" ]; then
             printf '%s\n' "$pid"
             return 0
         fi

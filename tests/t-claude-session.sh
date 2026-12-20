@@ -251,6 +251,28 @@ printf 'a\n' > "$root/answer"
 cs Alpha < "$root/answer"
 check_rc 3 "already running, aborted: exit 3"
 check_eq "$(cat "$CLAUDE_LOG")" "" "already running, aborted: no claude"
+# A record whose Claude died and whose pid another process has since
+# taken: that process, a minute old, is younger than the record by far.
+mkdir -p "$root/ps"
+export PS_DIR="$root/ps"
+printf '{"pid":%s,"cwd":"%s","startedAt":%s000,"name":"Alpha","status":"busy"}' \
+    "$$" "$HOME" "$(($(date +%s) - 86400))" \
+    > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+printf '   60\n' > "$root/ps/$$.etimes"
+cs -n Alpha
+check_rc 0 "a registry pid reused by a younger process: not running"
+check_not_in "$err" "already running" \
+    "a registry pid reused by a younger process: not taken for the session"
+printf ' 86400\n' > "$root/ps/$$.etimes"
+cs -b Alpha < /dev/null
+check_rc 3 "a registry pid as old as its record: running"
+check_in "$err" "Alpha is already running, pid $$" \
+    "a registry pid as old as its record: said so"
+rm -f -- "$root/ps/$$.etimes"
+cs -b Alpha < /dev/null
+check_rc 3 "a registry pid ps cannot date: taken as running"
+unset PS_DIR
+registry "$$" Alpha
 printf 's\nfix\n' > "$root/answer"
 cs Alpha < "$root/answer"
 check_rc 0 "already running, specialised: exit 0"

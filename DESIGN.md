@@ -577,6 +577,13 @@ short lock itself is given up after three seconds rather than broken,
 since a run cannot tell a stale lock from a slow one. The price is one
 waiting `sh` per session.
 
+A registry record is not removed when its Claude is killed or crashes,
+and its pid is soon another process's: `kill -0` alone would take a
+shell for the session.  So a record counts only when its process is no
+younger than its `startedAt`, as `ps -o etimes=` dates it, with a
+minute's slack; where ps cannot date it, the live pid is taken, as
+before.  The record is left in place: it is Claude Code's.
+
 Two options say where, each answering one question, so that they
 combine rather than exclude each other: `-a` says what to do when the
 session is already running (go to its tmux pane, rather than ask), and
