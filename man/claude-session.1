@@ -7,11 +7,13 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl abdFNnstw
+.Op Fl C Ar dir
 .Op Fl f Ar table
 .Oo Ar name Ns Oo : Ns Ar local Oc Oc
 .Op Ar claude-arg ...
 .Nm
 .Op Fl abdFNnstw
+.Op Fl C Ar dir
 .Op Fl f Ar table
 .Fl -
 .Op Ar claude-arg ...
@@ -19,6 +21,7 @@
 .Fl m
 .Fl dt
 .Op Fl bFNnsw
+.Op Fl C Ar dir
 .Op Fl f Ar table
 .Ar spec ...
 .Nm
@@ -285,6 +288,26 @@ would ask \(em the session already running, a name found only within
 another \(em it fails instead, with the status that says why
 .Pq Sx EXIT STATUS ;
 for a name found within one other, the message names it.
+.It Fl C Ar dir
+Run as if started in
+.Ar dir ,
+as
+.Xr git 1
+.Fl C
+does: without a
+.Ar name ,
+or with
+.No \&: Ns Ar local
+alone, the session is that of
+.Ar dir ;
+a relative
+.Fl f Ar table
+is found from there.
+Refused with
+.Fl l ,
+and when
+.Ar dir
+is empty.
 .It Fl d
 With
 .Fl t ,

@@ -1,8 +1,8 @@
 #!/bin/sh
 # claude-session — start or resume the Claude Code session that owns a repo
-# usage: claude-session [-abdFNnstw] [-f table] [name][:local] [claude-arg...]
-#        claude-session [-abdFNnstw] [-f table] -- [claude-arg...]
-#        claude-session -m -dt [-bFNnsw] [-f table] spec...
+# usage: claude-session [-abdFNnstw] [-C dir] [-f table] [name][:local] [claude-arg...]
+#        claude-session [-abdFNnstw] [-C dir] [-f table] -- [claude-arg...]
+#        claude-session -m -dt [-bFNnsw] [-C dir] [-f table] spec...
 #        claude-session -l [-f table]
 #
 # A session is named after the directory it owns.  Without a name, it is
@@ -40,7 +40,9 @@
 # resuming one, which then is the newest so titled, the one resumed
 # next.  -F resumes it into a copy, a conversation of its own (claude's
 # --fork-session), which then is the one resumed next, the original kept
-# as it was.  Arguments after the name go to claude.
+# as it was.  -C DIR runs as if started in DIR, like git -C: the session
+# of the current directory is that of DIR, and a relative table is found
+# there.  Arguments after the name go to claude.
 #
 # Two options say where, and work alone or together.  -a, when the session
 # is running in a tmux pane, goes to that pane, rather than asking about
@@ -96,13 +98,15 @@ export CLAUDE_CODE_TMPDIR
 layout=${CLAUDE_SESSION_LAYOUT:-window}
 
 usage() {
-    printf 'usage: %s [-abdFNnstw] [-f table] [name][:local] [claude-arg...]\n' \
+    printf 'usage: %s [-abdFNnstw] [-C dir] [-f table] [name][:local] [claude-arg...]\n' \
         "${0##*/}"
-    printf '       %s [-abdFNnstw] [-f table] -- [claude-arg...]\n' "${0##*/}"
-    printf '       %s -m -dt [-bFNnsw] [-f table] spec...\n' "${0##*/}"
+    printf '       %s [-abdFNnstw] [-C dir] [-f table] -- [claude-arg...]\n' \
+        "${0##*/}"
+    printf '       %s -m -dt [-bFNnsw] [-C dir] [-f table] spec...\n' "${0##*/}"
     printf '       %s -l [-f table]\n' "${0##*/}"
     printf '  -a        running in tmux: go to its pane\n'
     printf '  -b        batch: ask nothing, fail where it would ask\n'
+    printf '  -C dir    as if started in dir\n'
     printf '  -d        with -t: start it in tmux, do not go there\n'
     printf '  -F        resume into a copy, a new conversation of its own\n'
     printf '  -f table  sessions table (default %s)\n' "$CLAUDE_SESSIONS"
@@ -544,11 +548,29 @@ run_lock() {
     take_lock "$rundir/.lock"
 }
 
+# takes_arg WORD — 1 when WORD is options whose last takes the next word
+# as its argument (-f, -bC), nothing otherwise (-b, -fC, a table named C).
+takes_arg() {
+    local rest
+    case $1 in
+    --* | -) return 0 ;;
+    -*) rest=${1#-} ;;
+    *) return 0 ;;
+    esac
+    while [ -n "$rest" ]; do
+        case $rest in
+        [fC]) echo 1; return 0 ;;
+        [fC]*) return 0 ;;
+        esac
+        rest=${rest#?}
+    done
+}
+
 # self_path — this script's path, for running it again elsewhere.
 self_path() {
     case $0 in
     /*) printf '%s\n' "$0" ;;
-    */*) printf '%s\n' "$(pwd -P)/$0" ;;
+    */*) printf '%s\n' "${start:-$(pwd -P)}/$0" ;;
     *) printf '%s\n' "$0" ;;
     esac
 }
@@ -1053,6 +1075,11 @@ list() {
 
 table=$CLAUDE_SESSIONS
 table_given=
+# -C: the directory to run from, and the one started in, which a relative
+# $0 is found from.
+chdir=
+chdir_given=
+start=
 mode=run
 list=
 batch=
@@ -1063,10 +1090,11 @@ multi=
 new=
 tmux=
 layout_given=
-while getopts abdFf:hlmNnstw opt; do
+while getopts abC:dFf:hlmNnstw opt; do
     case $opt in
     a) attach=1 ;;
     b) batch=1 ;;
+    C) chdir=$OPTARG; chdir_given=1 ;;
     d) detach=1 ;;
     F) fork=1 ;;
     f) table=$OPTARG; table_given=1 ;;
@@ -1083,7 +1111,7 @@ while getopts abdFf:hlmNnstw opt; do
 done
 # Whether the options ended with `--`, after which there is no session
 # name, only claude's arguments: the last word they took, unless it was
-# the table of an -f, alone or ending a cluster (-bf).
+# the argument of an -f or a -C, alone or ending a cluster (-bf).
 dashdash=
 prev=
 i=1
@@ -1092,10 +1120,7 @@ for arg; do
     i=$((i + 1))
     dashdash=
     if [ "$arg" = -- ]; then
-        case $prev in
-        -*f) ;;
-        *) dashdash=1 ;;
-        esac
+        [ -n "$(takes_arg "$prev")" ] || dashdash=1
     fi
     prev=$arg
 done
@@ -1103,7 +1128,7 @@ shift $((OPTIND - 1))
 # -l runs nothing, so what changes a run has no place beside it.
 if [ -n "$list" ]; then
     [ $# -eq 0 ] &&
-        [ -z "$attach$batch$detach$fork$layout_given$multi$new$tmux" ] &&
+        [ -z "$attach$batch$chdir_given$detach$fork$layout_given$multi$new$tmux" ] &&
         [ "$mode" = run ] || { usage >&2; exit 2; }
 fi
 # A new conversation and a copy of the last are two answers to one
@@ -1131,6 +1156,14 @@ case ${CLAUDE_SESSION_LAYOUT-} in
 '' | window | pane) ;;
 *) err "CLAUDE_SESSION_LAYOUT is window or pane, not $CLAUDE_SESSION_LAYOUT" ;;
 esac
+
+# -C: everything after runs from there, the runs of -m and -t included.
+# CDPATH would find a relative DIR elsewhere than git -C does.
+if [ -n "$chdir_given" ]; then
+    [ -n "$chdir" ] || { usage >&2; exit 2; }
+    start=$(pwd -P)
+    CDPATH='' cd -- "$chdir" 2> /dev/null || err "no such directory: $chdir"
+fi
 
 # -m: several sessions, each started by a run of this script of its own,
 # in tmux without going there; a :LOCAL with the name before it.  Every one

@@ -237,6 +237,30 @@ check_rc 1 "no name, outside the table: exit 1"
 check_in "$err" "no session for $root/elsewhere: no CLAUDE.md naming one, no git repository, no line in $CLAUDE_SESSIONS" \
     "no name, outside the table, git and CLAUDE.md: said so"
 check_eq "$(cat "$CLAUDE_LOG")" "" "no name, outside the table: no claude"
+cs -C "$HOME/alpha/src"
+check_rc 0 "-C, no name: exit 0"
+check_eq "$(args | sed -n 4p)" Alpha "-C, no name: the session of that directory"
+check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$HOME/alpha" \
+    "-C, no name: claude in the session's directory"
+cs -n -C "$HOME/beta/inner" :fix
+check_in "$out" "claude '-n' 'Inner:fix'" "-C, :LOCAL alone: specialises that directory's"
+printf 'Beta ~/alpha\n' > "$root/elsewhere/relative"
+cd "$root" || exit 1
+cs -n -C elsewhere -f relative Beta
+check_in "$out" "cd '$HOME/alpha' && " "-C: a relative DIR and a relative table found from it"
+mkdir "$root/elsewhere/--"
+cd "$root/elsewhere" || exit 1
+cs -n -bC -- Alpha
+check_in "$out" "claude '--resume' 'a-new' '-n' 'Alpha'" \
+    "-bC --: a directory named --, the name after it a session"
+cs -C "$root/missing" Alpha
+check_rc 1 "-C, no such directory: exit 1"
+check_in "$err" "no such directory: $root/missing" "-C, no such directory: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" "-C, no such directory: no claude"
+cs -C '' Alpha
+check_rc 2 "-C with an empty directory: a usage error"
+cs -l -C "$HOME"
+check_rc 2 "-C with -l: a usage error"
 cd "$top" || exit 1
 
 registry "$$" Alpha
