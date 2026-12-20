@@ -99,10 +99,35 @@ snapshot it took for the last run, and `-g` goes no higher: above, a
 second run the same day would count from an older snapshot and destroy
 what the first rightly kept.
 
-With `-r` the destroys reach the descendants, so each must hold today's
-snapshot before anything goes: a parent snapshot taken by an earlier
-run without `-r` makes the run skip `zfs snapshot -r`, and would
-otherwise let the children's old snapshots expire with no replacement.
+A run counts from a snapshot only when it is marked, the user property
+`systools:expired=yes` set once that run's destroys were all done. A
+dated snapshot alone does not say its run finished: one taken by hand,
+or a run that died after `zfs snapshot` or had a destroy fail, would
+otherwise move the last run forward and leave its day's share undone
+for good. Unmarked, the next run counts from the one before and does
+it, a failed destroy tried again. The mark lives on the snapshot it
+describes, so it needs no state file and goes with it; snapshots taken
+before the mark existed have none, and the first run counts from
+yesterday, as the rule always did. Only a value set on the snapshot
+counts (`zfs get -s local`), exactly `yes` or `recursive`: user
+properties inherit, and one set on the dataset would mark every
+snapshot under it. A run with `-r` marks `recursive` and counts only
+from such a mark, so a run without `-r` in between cannot pass for
+having done the descendants' share. A rerun on a marked day clears the
+mark before destroying, so a destroy failing then leaves the day to
+the next run as on the first.
+
+Under `-p` no snapshot is taken, so the dataset's newest dated one
+stands as the replacement, and a run that would destroy it is refused.
+
+With `-r` the destroys reach the descendants, each snapshot by its
+name, so that one a descendant still holds goes even when the
+dataset's own is gone. Before anything goes, each descendant must hold
+the dataset's replacement, today's snapshot or under `-p` its newest
+dated one: a parent snapshot taken by an earlier run without `-r`
+makes the run skip `zfs snapshot -r`, and would otherwise let the
+children's old snapshots expire with no replacement. `-n` checks the
+same, so that it shows what the run would do.
 Whether a snapshot is there to destroy is read from one listing with a
 shell test, not asked of zfs or grep each time: a failing call would
 pass for "none there" and leave the snapshot for ever.

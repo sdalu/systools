@@ -25,8 +25,29 @@ So a weekday's snapshot lives a week, and a Sunday's six months.
 What is due is counted from the last run, not from the day before.
 The last run is the newest snapshot of
 .Ar dataset
-itself that is named after a date earlier than today; a snapshot with
-any other name is not looked at, and never destroyed.
+itself that is named after a date earlier than today and that its run
+marked, setting the user property
+.Sy systools:expired
+on the snapshot itself to
+.Ql yes ,
+or
+.Ql recursive
+for a run with
+.Fl r ,
+once all its destroys were done; a value inherited from the dataset is
+no mark.
+A run with
+.Fl r
+counts only from a
+.Ql recursive
+mark, so that the descendants' share of a run without it is still
+done.
+A dated snapshot taken by hand, or by a run that died or had a destroy
+fail, is not a run: the next run counts from the one before and does
+its share, a failed destroy tried again.
+A run on a day already marked clears the mark before destroying, and
+sets it again once done.
+A snapshot with any other name is not looked at, and never destroyed.
 A run destroys every date but a Sunday that became a week old since
 the last run, and every date that became six months old since then.
 So a day the job did not run leaves nothing behind: the next run
@@ -41,7 +62,7 @@ Nothing older than what the last run had to destroy is touched, so a
 dated snapshot kept on purpose from before stays.
 When
 .Ar dataset
-has no dated snapshot earlier than today, the day before stands for
+has no marked snapshot earlier than today, the day before stands for
 the last run.
 .Pp
 Six months before is taken with the day clamped to the length of the
@@ -55,8 +76,8 @@ The snapshot comes first, and when it fails nothing is destroyed, so an
 old snapshot never goes before its replacement exists.
 A snapshot already taken today is not an error, and the expiry still
 runs, so running again is harmless.
-A snapshot is destroyed only when the dataset's snapshots, listed once,
-include it; a destroy that fails does not stop the others.
+A snapshot is destroyed only when the snapshots, listed once, include
+it, by its name; a destroy that fails does not stop the others.
 Dates are worked out by arithmetic, not by
 .Xr date 1 ,
 which is asked for nothing but today.
@@ -83,28 +104,36 @@ given as
 and take no snapshot, since one named after
 .Ar date
 would hold today's data.
-The last run is then the newest dated snapshot earlier than
+The last run is then the newest marked snapshot earlier than
 .Ar date ,
 and a later one is left alone.
+The dataset's newest dated snapshot, whatever its date, stands as the
+replacement: a run that would destroy it is refused, exit status 1.
 It replays a day the job did not run, beyond what
 .Fl g
 catches up, or shows with
 .Fl n
 what a day would destroy.
 .It Fl r
-Take and destroy the snapshots recursively, the dataset's descendants
-with it.
-Before destroying, each descendant must hold today's snapshot: one
-without, a parent's snapshot taken by an earlier run without
-.Fl r ,
-stops the run with exit status 1, nothing destroyed.
+Take the snapshot recursively, and destroy the descendants' snapshots
+of each date due too, each by its name, a descendant's even when the
+dataset's own is gone.
+Before destroying, each descendant must hold the dataset's
+replacement: today's snapshot, or with
+.Fl p
+the dataset's newest dated one.
+One without, a parent's snapshot taken by an earlier run without
+.Fl r
+say, stops the run with exit status 1, nothing destroyed;
+.Fl n
+tells the same.
 .It Fl V
 Print the version and exit.
 .It Fl v
-Report each snapshot created and destroyed, by the dataset's name;
-with
-.Fl r
-the descendants' go unnamed with it.
+Report each snapshot created and destroyed, the descendants' too,
+by name, once done; with
+.Fl n ,
+what would be.
 Given twice, also each
 .Xr zfs 8
 command that changes something, the last run the expiry is counted
@@ -129,13 +158,16 @@ and an unprivileged Linux user's leave them out.
 .It 0
 Today's snapshot exists, unless
 .Fl p ,
-and every snapshot due was destroyed.
+every snapshot due was destroyed, and the snapshot is marked as the
+last run.
 .It 1
-The dataset could not be queried, as missing or with zfs failing, the
-snapshot could not be taken, a descendant lacks it under
+The dataset could not be queried, as missing or with zfs failing, today
+could not be read, the snapshot could not be taken, a descendant lacks
+the replacement under
 .Fl r ,
 or the snapshots could not be listed, and nothing was destroyed; or a
-snapshot due could not be destroyed, after the others were tried.
+snapshot due could not be destroyed, after the others were tried, or
+the snapshot could not be marked, and the next run will redo the day.
 .It 2
 A usage error: a
 .Fl g
@@ -159,22 +191,38 @@ What a run on 1 March 2026 would do to the pool as it stands:
 .Xr zfs-destroy 8 ,
 .Xr zfs-snapshot 8
 .Sh CAVEATS
-A destroy that fails is not tried again by the next run, which walks
-only what fell due since: a weekday's snapshot stays until its six
-months are up, a six-month one for good.
-The exit status 1 says so, and
+A destroy that fails leaves the run unmarked, so the next run tries it
+again, while the last marked run is within
+.Fl g
+days; past that, the warning names the days, and
 .Ql zfs-snapshot -p YYYY-MM-DD dataset ,
 with the run's own
-.Fl r
-and
-.Fl g ,
-tries that day again.
+.Fl r ,
+replays each.
 .Pp
 Two runs at once on one dataset are not kept apart: both may find
 today's snapshot missing, and the one whose
 .Ql zfs snapshot
 then fails exits 1 without expiring anything.
 Run it from one job.
+A dataset moved under
+.Ar dataset ,
+or a descendant's snapshot destroyed by another job, while a
+.Fl r
+run goes escapes the check of the replacements it made first.
+.Pp
+With
+.Fl r ,
+.Ql zfs snapshot -r
+takes every descendant's snapshot or none, so a descendant already
+holding today's, from another job or a replication, would make it
+fail: the run names it and exits 1 before taking or destroying
+anything,
+.Fl n
+too.
+.Pp
+Dates before 0001-01-01 are never destroyed, whatever a snapshot's
+name says.
 .Pp
 OpenZFS has a page of the same name in section 8, for
 .Ql zfs snapshot ;

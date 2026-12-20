@@ -6,12 +6,33 @@
 . "$(dirname -- "$0")/lib.sh"
 
 export ZFS_STATE="$tmp/pool" ZFS_LOG="$tmp/zfs.log"
+# pool [NAME...] — tank/fs with these snapshots, each marked as a run's
+# whose expiry completed, as the runs that took them would have left it.
 pool() {
     printf 'tank/fs\n' > "$ZFS_STATE"
+    : > "$ZFS_STATE.props"
     for d; do
         printf 'tank/fs@%s\n' "$d" >> "$ZFS_STATE"
+        printf 'tank/fs@%s\tsystools:expired\tyes\n' "$d" >> "$ZFS_STATE.props"
     done
     : > "$ZFS_LOG"
+}
+# marked VALUE NAME... — these snapshots of tank/fs marked VALUE.
+marked() {
+    v=$1
+    shift
+    unmarked "$@"
+    for d; do
+        printf 'tank/fs@%s\tsystools:expired\t%s\n' "$d" "$v" >> "$ZFS_STATE.props"
+    done
+}
+# unmarked NAME... — these snapshots of tank/fs without the mark: taken
+# by hand, or by a run that died before its expiry was done.
+unmarked() {
+    for d; do
+        grep -v "^tank/fs@$d	" "$ZFS_STATE.props" > "$ZFS_STATE.props.new" || :
+        mv -- "$ZFS_STATE.props.new" "$ZFS_STATE.props"
+    done
 }
 state() {
     sed -n 's/^tank\/fs@//p' "$ZFS_STATE" | sort | tr '\n' ' '
@@ -77,7 +98,7 @@ check_eq "$(state)" "2015-03-10 2026-04-14 2026-10-06 2026-10-07 2026-10-14 2026
 pool manual 2026-10-25
 on 2026-10-19 -vv tank/fs
 check_rc 0 "no earlier dated snapshot: succeeds"
-check_in "$err" "no earlier dated snapshot, expiring as from 2026-10-18" \
+check_in "$err" "no earlier marked snapshot, expiring as from 2026-10-18" \
     "no earlier dated snapshot: yesterday stands for the last run"
 check_eq "$(printf '%s\n' "$err" | sed -n 's/.*: no tank\/fs@\(.*\) to destroy$/\1/p' | tr '\n' ' ')" \
     "2026-10-12 2026-04-19 " \
@@ -133,7 +154,7 @@ check_eq "$(state)" "2026-10-12 2026-10-19 " "one destroy fails: the other still
 pool 2026-04-19 2026-10-12
 on 2026-10-19 -r tank/fs
 check_in "$(cat "$ZFS_LOG")" "snapshot -r -- tank/fs@2026-10-19" "-r: recursive snapshot"
-check_in "$(cat "$ZFS_LOG")" "destroy -r -- tank/fs@2026-10-12" "-r: recursive destroy"
+check_in "$(cat "$ZFS_LOG")" "destroy -- tank/fs@2026-10-12" "-r: the dataset's snapshot destroyed by name"
 
 pool 2026-04-19 2026-10-12
 on 2026-10-19 -n tank/fs
@@ -288,10 +309,10 @@ check_eq "$(state)" "2026-10-12 2026-10-18 " "-g 006: read as decimal 6"
 
 # -p prunes only: what the day expires goes, and no snapshot is taken,
 # since one named after that day would hold today's data.
-pool 2026-04-19 2026-10-12
+pool 2026-04-19 2026-10-12 2026-10-20
 on 2026-10-20 -p 2026-10-19 tank/fs
 check_rc 0 "-p: succeeds"
-check_eq "$(state)" "" "-p: the day's expiries done, no snapshot taken"
+check_eq "$(state)" "2026-10-20 " "-p: the day's expiries done, no snapshot taken"
 check_not_in "$(cat "$ZFS_LOG")" "snapshot" "-p: no zfs snapshot run"
 
 # -p replaying a missed 10-17: its last run is 10-16, so 10-10 goes and
@@ -300,7 +321,7 @@ pool 2026-10-09 2026-10-10 2026-10-16 2026-10-18
 on 2026-10-18 -v -p 2026-10-17 tank/fs
 check_eq "$(state)" "2026-10-09 2026-10-16 2026-10-18 " \
     "-p, a missed day replayed: its share expired, nothing created"
-check_not_in "$err" "creating" "-p, a missed day replayed: says nothing of a snapshot"
+check_not_in "$err" "created" "-p, a missed day replayed: says nothing of a snapshot"
 
 # Whether a snapshot due exists is read from the dataset's listing, not
 # asked of zfs one snapshot at a time, where a failing call would pass
@@ -320,8 +341,8 @@ on 2026-10-19 tank/fs
 check_eq "$err" "" "no -v: silent"
 pool 2026-10-12 2026-10-18
 on 2026-10-19 -v tank/fs
-check_in "$err" "creating tank/fs@2026-10-19" "-v: the snapshot created"
-check_in "$err" "destroying tank/fs@2026-10-12" "-v: the snapshot destroyed"
+check_in "$err" "created tank/fs@2026-10-19" "-v: the snapshot created"
+check_in "$err" "destroyed tank/fs@2026-10-12" "-v: the snapshot destroyed"
 check_not_in "$err" "running: zfs" "-v: not the commands"
 pool 2026-10-12 2026-10-18
 on 2026-10-19 -vv tank/fs
@@ -348,5 +369,164 @@ on 2026-10-19 tank/fs
 unset ZFS_PATH_SEEN
 check_eq "$(cut -d: -f1 < "$tmp/path-seen")" "$fakes" \
     "PATH: the stand-in still first when zfs runs"
+
+# R2: the last run is a snapshot marked as its run's expiry done.  A run
+# that died after its snapshot (10-15, unmarked) leaves the next run to
+# count from 10-14, and do 10-15's share too: 10-08 and 10-09 go.
+pool 2026-10-08 2026-10-09 2026-10-14 2026-10-15
+unmarked 2026-10-15
+on 2026-10-16 tank/fs
+check_rc 0 "an unmarked snapshot: succeeds"
+check_eq "$(state)" "2026-10-14 2026-10-15 2026-10-16 " \
+    "an unmarked snapshot: not a run, its day's share done by the next"
+check_in "$(cat "$ZFS_STATE.props")" "tank/fs@2026-10-16	systools:expired	yes" \
+    "a run done: its snapshot marked"
+
+# A destroy failing leaves today's snapshot unmarked, so the next run
+# counts from before it and tries that destroy again.
+pool 2026-10-12 2026-10-18
+export ZFS_FAIL='destroy*2026-10-12'
+on 2026-10-19 tank/fs
+unset ZFS_FAIL
+check_rc 1 "a destroy failing: exit 1"
+check_not_in "$(cat "$ZFS_LOG")" "set systools:expired" "a destroy failing: no mark"
+on 2026-10-20 tank/fs
+check_rc 0 "the next run: succeeds"
+check_eq "$(state)" "2026-10-18 2026-10-19 2026-10-20 " \
+    "the next run: the failed destroy tried again"
+
+# -n marks nothing.
+pool 2026-10-18
+on 2026-10-19 -n tank/fs
+check_not_in "$(cat "$ZFS_LOG")" "set" "-n: nothing marked"
+
+# R1: -r checks the descendants in every mode.  -p: each must hold the
+# parent's newest dated snapshot.
+pool 2026-10-12 2026-10-18
+printf 'tank/fs/child\ntank/fs/child@2026-10-12\n' >> "$ZFS_STATE"
+on 2026-10-19 -r -p 2026-10-19 tank/fs
+check_rc 1 "-p -r, a child without the parent's newest: exit 1"
+check_in "$err" "tank/fs/child has no snapshot 2026-10-18" "-p -r: named"
+check_not_in "$(cat "$ZFS_LOG")" "destroy" "-p -r: nothing destroyed"
+# -n: with today's parent snapshot already there, as the real run would.
+pool 2026-10-12 2026-10-18 2026-10-19
+printf 'tank/fs/child\ntank/fs/child@2026-10-12\n' >> "$ZFS_STATE"
+on 2026-10-19 -n -r tank/fs
+check_rc 1 "-n -r, a child without today's: exit 1, as the real run"
+check_not_in "$err" "would run: zfs destroy" "-n -r: no destroy shown"
+
+# R3: under -r a due snapshot only a descendant still holds goes too.
+pool 2026-10-18
+printf 'tank/fs/child\ntank/fs/child@2026-10-12\ntank/fs/child@2026-10-18\n' >> "$ZFS_STATE"
+on 2026-10-19 -r tank/fs
+check_rc 0 "-r, a child's own due snapshot: succeeds"
+check_not_in "$(cat "$ZFS_STATE")" "tank/fs/child@2026-10-12" \
+    "-r, a child's own due snapshot: destroyed"
+
+# R6: a -g with a newline is no number.
+pool 2026-10-18
+on 2026-10-19 -g "6
+" tank/fs
+check_rc 2 "-g with a newline: a usage error"
+
+# R7: date(1) failing is a failure, exit 1.
+mkdir -p "$tmp/dateshim"
+printf '#!/bin/sh\necho "date: failing" >&2\nexit 1\n' > "$tmp/dateshim/date"
+chmod +x "$tmp/dateshim/date"
+pool 2026-10-18
+PATH=$tmp/dateshim:$PATH
+run zfs-snapshot tank/fs
+PATH=${PATH#"$tmp/dateshim:"}
+check_rc 1 "date failing: exit 1"
+check_in "$err" "cannot read today's date" "date failing: said so"
+
+# R8: -v under -n says would; a destroy that fails is not reported done;
+# a date of the wrong shape is told so, year 0000 or not.
+pool 2026-10-12 2026-10-18
+on 2026-10-19 -n -v tank/fs
+check_in "$err" "would create tank/fs@2026-10-19" "-n -v: would create"
+check_in "$err" "would destroy tank/fs@2026-10-12" "-n -v: would destroy"
+check_not_in "$err" "destroyed" "-n -v: nothing said done"
+pool 2026-10-12 2026-10-18
+export ZFS_FAIL='destroy*2026-10-12'
+on 2026-10-19 -v tank/fs
+unset ZFS_FAIL
+check_not_in "$err" "destroyed tank/fs@2026-10-12" "-v, a destroy failing: not said done"
+pool
+run zfs-snapshot -p 0000-junk tank/fs
+check_in "$err" "date must be YYYY-MM-DD: 0000-junk" "0000-junk: the shape told"
+
+# S1: under -p the dataset's newest dated snapshot, the replacement, is
+# never destroyed: a run that would is refused.
+pool 2026-12-10
+on 2026-12-20 -p 2026-12-17 tank/fs
+check_rc 1 "-p, the replacement due: exit 1"
+check_in "$err" "2026-12-10 would be destroyed" "-p, the replacement due: said so"
+check_eq "$(state)" "2026-12-10 " "-p, the replacement due: kept"
+
+# S2: a mark the snapshot inherits from its dataset is not a run's.
+pool 2026-10-06 2026-10-12
+unmarked 2026-10-06 2026-10-12
+printf 'tank/fs\tsystools:expired\tyes\n' >> "$ZFS_STATE.props"
+on 2026-10-14 tank/fs
+check_in "$(state)" "2026-10-06" "an inherited mark: not a run, 10-06 kept"
+
+# S3: a rerun clears today's mark before destroying, so a destroy that
+# fails leaves the day unmarked.
+pool 2026-10-12 2026-10-18 2026-10-19
+export ZFS_FAIL='destroy*2026-10-12'
+on 2026-10-19 tank/fs
+unset ZFS_FAIL
+check_rc 1 "a rerun with a destroy failing: exit 1"
+check_not_in "$(cat "$ZFS_STATE.props")" "tank/fs@2026-10-19	" \
+    "a rerun with a destroy failing: today's mark cleared"
+# A -r run counts only from a -r run's mark: 10-18 was a run without -r,
+# so 10-17's share under the descendants (child@10-10) is done now.
+pool 2026-10-16 2026-10-18
+marked recursive 2026-10-16
+printf 'tank/fs/child\ntank/fs/child@2026-10-10\ntank/fs/child@2026-10-16\ntank/fs/child@2026-10-18\n' \
+    >> "$ZFS_STATE"
+on 2026-10-19 -r tank/fs
+check_rc 0 "-r after a run without: succeeds"
+check_not_in "$(cat "$ZFS_STATE")" "tank/fs/child@2026-10-10" \
+    "-r after a run without: counted from the last -r run"
+check_in "$(cat "$ZFS_STATE.props")" "tank/fs@2026-10-19	systools:expired	recursive" \
+    "-r: its run marked recursive"
+
+# S4: -n -r foresees a child already holding today's failing the
+# snapshot -r.
+pool 2026-10-12 2026-10-18
+printf 'tank/fs/child\ntank/fs/child@2026-10-18\ntank/fs/child@2026-10-19\n' >> "$ZFS_STATE"
+on 2026-10-19 -n -r tank/fs
+check_rc 1 "-n -r, a child holding today's already: exit 1, as the real run"
+check_in "$err" "tank/fs/child holds 2026-10-19 already" "-n -r: said so"
+
+# S5: the mark is a command like the others: -n shows it.
+pool 2026-10-18
+on 2026-10-19 -n tank/fs
+check_in "$err" "would run: zfs set systools:expired=yes tank/fs@2026-10-19" \
+    "-n: the mark shown"
+
+# S6: -v names each descendant's snapshot created.
+pool 2026-10-18
+printf 'tank/fs/child\ntank/fs/child@2026-10-18\n' >> "$ZFS_STATE"
+on 2026-10-19 -v -r tank/fs
+check_in "$err" "created tank/fs/child@2026-10-19" "-r -v: the child's named"
+
+# S8: no date before 0001-01-01 is destroyed, whatever a name says.
+pool 0000-07-01
+on 2026-10-19 -p 0001-01-01 tank/fs
+check_in "$(state)" "0000-07-01" "year 0000: never destroyed"
+
+# S9: -r -p on a dataset with no descendant needs no replacement.
+pool
+on 2026-10-19 -r -p 2026-10-19 tank/fs
+check_rc 0 "-r -p, no descendant and no snapshot: nothing to do"
+
+# S11: -vv says what is missing: a marked snapshot.
+pool 2026-10-17
+unmarked 2026-10-17
+on 2026-10-19 -vv tank/fs
+check_in "$err" "no earlier marked snapshot" "-vv: no marked snapshot, said so"
 
 finish
