@@ -9,8 +9,7 @@
 # own: creation time counts whole seconds, and two snapshots of one
 # second would list the older first and move the cut past the newest.
 # Exit status: 0 success, 1 a dataset failed, 2 usage error.
-# 'local' is not POSIX, but every shell this runs under has it
-# shellcheck disable=SC3043
+# shellcheck disable=SC3043  # local: not POSIX, but every target shell has it
 set -eu
 
 readonly version=1.1.0

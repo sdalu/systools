@@ -25,15 +25,19 @@
 # (2026-03-01 maps to 2025-09-01, the day before to 2025-08-28), so
 # every date the 6-month mark moved past is destroyed, not one a day.
 # Exit status: 0 success, 1 failure, 2 usage error.
-# 'local' is not POSIX, but every shell this runs under has it
-# shellcheck disable=SC3043
+# shellcheck disable=SC3043  # local: not POSIX, but every target shell has it
 set -eu
 
 readonly version=0.2.1
 prog=${0##*/}
 # Set on a snapshot once its run's destroys are all done
-mark=systools:expired
+readonly mark=systools:expired
+# A tab and a newline, to match a listing's fields and lines
 tab=$(printf '\t')
+readonly tab
+nl=$(printf '\nx')
+nl=${nl%x}
+readonly nl
 
 # zfs(8) lives in /sbin or /usr/sbin, which Linux cron's PATH and
 # an unprivileged Linux user's leave out.
@@ -55,20 +59,20 @@ usage: $prog [-nrv] [-g days] [-p date] dataset
 EOF
 }
 
-log() {
+warn() {
     printf '%s: %s\n' "$prog" "$*" >&2
 }
 
 info() {
-    [ "$verbose" -eq 0 ] || log "$*"
+    [ "$verbose" -eq 0 ] || warn "$*"
 }
 
 debug() {
-    [ "$verbose" -lt 2 ] || log "$*"
+    [ "$verbose" -lt 2 ] || warn "$*"
 }
 
 die() {
-    log "$*"
+    warn "$*"
     exit 1
 }
 
@@ -158,7 +162,7 @@ snapshot_exists() {
 # Run a zfs command, or with -n only show it.
 run() {
     if [ "$dry_run" -eq 1 ]; then
-        log "would run: zfs $*"
+        warn "would run: zfs $*"
         return 0
     fi
     debug "running: zfs $*"
@@ -168,12 +172,8 @@ run() {
 # True when the list $2, a name a line, holds the name $1; a shell test,
 # so that no command failing can pass for the name not being there.
 listed() {
-    case "
-$2
-" in
-    *"
-$1
-"*) return 0 ;;
+    case "$nl$2$nl" in
+    *"$nl$1$nl"*) return 0 ;;
     esac
     return 1
 }
@@ -267,81 +267,6 @@ $names
 EOF
 }
 
-# Day numbers before 0001-01-01 are no dates the arithmetic holds.
-floor=$(day_of 0001-01-01)
-
-recursive=0
-gap_max=6
-today=
-prune_only=0
-dry_run=0
-verbose=0
-
-while getopts g:np:rvhV opt; do
-    case $opt in
-    g) gap_max=$OPTARG ;;
-    n) dry_run=1 ;;
-    p) today=$OPTARG; prune_only=1 ;;
-    r) recursive=1 ;;
-    v) verbose=$((verbose + 1)) ;;
-    h) usage; exit 0 ;;
-    V) printf '%s %s\n' "$prog" "$version"; exit 0 ;;
-    *) usage >&2; exit 2 ;;
-    esac
-done
-shift $((OPTIND - 1))
-if [ "$#" -ne 1 ]; then
-    usage >&2
-    exit 2
-fi
-dataset=$1
-
-# Above 6 days the week's mark reaches the last run, which a run would
-# then destroy, and a second run would count from an older one.
-case $gap_max in
-'' | *[!0-9]*) log "-g takes 0 to 6 days: $gap_max"; exit 2 ;;
-esac
-case $(decimal "$gap_max") in
-[0-6]) gap_max=$(decimal "$gap_max") ;;
-*) log "-g takes 0 to 6 days: $gap_max"; exit 2 ;;
-esac
-
-# An empty -p is no date, not today.
-if [ "$prune_only" -eq 0 ]; then
-    today=$(date +%Y-%m-%d) || die "cannot read today's date"
-fi
-case $today in
-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-*) log "date must be YYYY-MM-DD: $today"; exit 2 ;;
-esac
-case $today in
-# The calendar arithmetic needs the year 0 behind it.
-0000-*) log "no date before 0001-01-01: $today"; exit 2 ;;
-esac
-day=$(day_of "$today")
-if [ "$(date_of "$day")" != "$today" ]; then
-    log "no such date: $today"
-    exit 2
-fi
-
-# zfs says why on stderr: no such dataset, or zfs itself failing.  A
-# path names a dataset to zfs list but matches none of the snapshot
-# names, which would leave everything and say all was done.
-name=$(zfs list -H -o name -- "$dataset") ||
-    die "cannot query dataset $dataset"
-if [ "$name" != "$dataset" ]; then
-    log "give the dataset's name, $name, not $dataset"
-    exit 2
-fi
-debug "today is $today"
-
-# With -r: the datasets under it, itself first.
-datasets=
-if [ "$recursive" -eq 1 ]; then
-    datasets=$(zfs list -H -o name -t filesystem,volume -r -- "$dataset") ||
-        die "cannot list the datasets under $dataset"
-fi
-
 # The snapshots destroys are looked up in: the dataset's own, and with
 # -r its descendants' too.
 list_snapshots() {
@@ -351,126 +276,9 @@ list_snapshots() {
         snapshots=$(zfs list -H -t snapshot -o name -d 1 -- "$dataset")
     fi
 }
-# Failing here, today's snapshot is still taken, the backup that matters
-# most; the run stops after it.
-listing=1
-list_snapshots || listing=0
 
-# Today's snapshot first, so that nothing expires without its
-# replacement; -p takes none, since a snapshot named after another day
-# than the one it holds is never what is wanted.  zfs snapshot -r takes
-# every descendant's or none, so one already holding today's would fail
-# it: said before anything is taken.
-pending=0
-if [ "$prune_only" -eq 0 ]; then
-    if { [ "$listing" -eq 1 ] && listed "$dataset@$today" "$snapshots"; } ||
-        { [ "$listing" -eq 0 ] && snapshot_exists "$dataset@$today"; }; then
-        info "$dataset@$today already exists"
-    else
-        pending=1
-    fi
-fi
-if [ "$pending" -eq 1 ] && [ "$recursive" -eq 1 ] && [ "$listing" -eq 1 ]
-then
-    held=0
-    while IFS= read -r ds; do
-        [ -n "$ds" ] && [ "$ds" != "$dataset" ] || continue
-        listed "$ds@$today" "$snapshots" || continue
-        log "$ds holds $today already: zfs snapshot -r would fail"
-        held=1
-    done <<EOF
-$datasets
-EOF
-    [ "$held" -eq 0 ] || die "not taking or expiring anything under $dataset"
-fi
-if [ "$pending" -eq 1 ]; then
-    set -- snapshot
-    [ "$recursive" -eq 0 ] || set -- "$@" -r
-    run "$@" -- "$dataset@$today" || die "failed to create $dataset@$today"
-    if [ "$recursive" -eq 1 ]; then
-        taken=$datasets
-    else
-        taken=$dataset
-    fi
-    while IFS= read -r ds; do
-        [ -n "$ds" ] || continue
-        if [ "$dry_run" -eq 1 ]; then
-            info "would create $ds@$today"
-        else
-            info "created $ds@$today"
-        fi
-    done <<EOF
-$taken
-EOF
-    [ "$dry_run" -eq 1 ] && [ "$listing" -eq 1 ] || {
-        list_snapshots || listing=0
-    }
-fi
-[ "$listing" -eq 1 ] || die "cannot list the snapshots of $dataset"
-
-# With -r the destroys reach the descendants, so each must hold the
-# replacement the dataset holds: today's, or under -p its newest dated
-# one.  A parent snapshot taken by an earlier run without -r leaves them
-# without.  Under -n a snapshot -r still to come would give them all
-# today's.  A dataset with no descendant has nothing to check.
-# More than one line: the dataset and a descendant at least.
-children=0
-case $datasets in
-*"
-"*) children=1 ;;
-esac
-if [ "$recursive" -eq 1 ] && [ "$children" -eq 1 ]; then
-    if [ "$prune_only" -eq 0 ]; then
-        expect=$today
-        [ "$pending" -eq 0 ] || [ "$dry_run" -eq 0 ] || expect=
-    else
-        expect=$(newest_date) || die "cannot sort the snapshots of $dataset"
-        [ -n "$expect" ] ||
-            die "not expiring under $dataset: it has no dated snapshot" \
-                "its descendants could be checked against"
-    fi
-    if [ -n "$expect" ]; then
-        missing=0
-        while IFS= read -r ds; do
-            [ -n "$ds" ] || continue
-            listed "$ds@$expect" "$snapshots" && continue
-            log "$ds has no snapshot $expect"
-            missing=1
-        done <<EOF
-$datasets
-EOF
-        [ "$missing" -eq 0 ] ||
-            die "not expiring under $dataset: each needs $expect first"
-    fi
-fi
-
-# Each mark is walked from where the last run left it: the days
-# without a run are expired too, and nothing from further back, where
-# the snapshots left are ones somebody kept.  Only a mark set on the
-# snapshot itself counts, not one it inherits from its dataset.
-marks=$(zfs get -H -o name,value -s local -t snapshot -d 1 "$mark" \
-    "$dataset") || die "cannot read the marks of $dataset's snapshots"
-last=$(last_run "$day") || die "cannot sort the snapshots of $dataset"
-# A gap of one day is a run every day, which yesterday's walk covers.
-if [ -n "$last" ] && [ $((day - last)) -gt 1 ] &&
-    [ $((day - last)) -gt "$gap_max" ]; then
-    log "last run $(date_of "$last") is $((day - last)) days back, more" \
-        "than -g $gap_max: expiries due $(date_of $((last + 1))) to" \
-        "$(date_of $((day - 1))) not caught up"
-    last=$((day - 1))
-elif [ -n "$last" ]; then
-    debug "last run was $(date_of "$last")"
-else
-    last=$((day - 1))
-    debug "no earlier marked snapshot, expiring as from $(date_of "$last")"
-fi
-
-week_from=$((last - 7))
-week_to=$((day - 7))
-months_from=$(months_before "$last" 6)
-months_to=$(months_before "$day" 6)
-
-# True when day number $1 falls due in this run.
+# True when day number $1 falls due in this run, between the marks
+# main() worked out.
 due() {
     [ "$1" -ge "$floor" ] || return 1
     if [ "$1" -gt "$week_from" ] && [ "$1" -le "$week_to" ] &&
@@ -480,67 +288,263 @@ due() {
     [ "$1" -gt "$months_from" ] && [ "$1" -le "$months_to" ]
 }
 
-# Under -p the dataset's newest dated snapshot stands as the
-# replacement: a run that would destroy it is refused.
-if [ "$prune_only" -eq 1 ]; then
-    newest=$(newest_date) || die "cannot sort the snapshots of $dataset"
-    if [ -n "$newest" ] && due "$(day_of "$newest")"; then
-        die "the newest dated snapshot $dataset@$newest would be destroyed:" \
-            "not expiring"
+# Defaults, before the options.
+recursive=0
+gap_max=6
+today=
+prune_only=0
+dry_run=0
+verbose=0
+
+# The run: options, today's snapshot, the checks, the destroys, the
+# mark.  Its variables are the script's state, read by the helpers.
+main() {
+    # Day numbers before 0001-01-01 are no dates the arithmetic holds.
+    floor=$(day_of 0001-01-01)
+    readonly floor
+
+    while getopts g:np:rvhV opt; do
+        case $opt in
+        g) gap_max=$OPTARG ;;
+        n) dry_run=1 ;;
+        p) today=$OPTARG; prune_only=1 ;;
+        r) recursive=1 ;;
+        v) verbose=$((verbose + 1)) ;;
+        h) usage; exit 0 ;;
+        V) printf '%s %s\n' "$prog" "$version"; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+        esac
+    done
+    shift $((OPTIND - 1))
+    if [ "$#" -ne 1 ]; then
+        usage >&2
+        exit 2
     fi
-fi
+    dataset=$1
 
-# A rerun's snapshot already marked loses the mark until its destroys
-# are done again, so that one failing now leaves the day unmarked; a
-# value that is no mark is left alone.  One recursive stays so: the
-# descendants' share of that day was done by the run that set it.
-was=
-case "
-$marks
-" in
-*"
-$dataset@$today${tab}recursive
-"*) was=recursive ;;
-*"
-$dataset@$today${tab}yes
-"*) was=yes ;;
-esac
-if [ -n "$was" ]; then
-    run inherit "$mark" "$dataset@$today" ||
-        die "cannot clear the mark of $dataset@$today"
-fi
+    # Above 6 days the week's mark reaches the last run, which a run would
+    # then destroy, and a second run would count from an older one.
+    case $gap_max in
+    '' | *[!0-9]*) warn "-g takes 0 to 6 days: $gap_max"; exit 2 ;;
+    esac
+    case $(decimal "$gap_max") in
+    [0-6]) gap_max=$(decimal "$gap_max") ;;
+    *) warn "-g takes 0 to 6 days: $gap_max"; exit 2 ;;
+    esac
 
-status=0
+    # An empty -p is no date, not today.
+    if [ "$prune_only" -eq 0 ]; then
+        today=$(date +%Y-%m-%d) || die "cannot read today's date"
+    fi
+    case $today in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) warn "date must be YYYY-MM-DD: $today"; exit 2 ;;
+    esac
+    case $today in
+    # The calendar arithmetic needs the year 0 behind it.
+    0000-*) warn "no date before 0001-01-01: $today"; exit 2 ;;
+    esac
+    day=$(day_of "$today")
+    if [ "$(date_of "$day")" != "$today" ]; then
+        warn "no such date: $today"
+        exit 2
+    fi
 
-expired=$week_from
-while [ "$expired" -lt "$week_to" ]; do
-    expired=$((expired + 1))
-    due "$expired" || continue
-    destroy "$(date_of "$expired")" || status=1
-done
+    # zfs says why on stderr: no such dataset, or zfs itself failing.  A
+    # path names a dataset to zfs list but matches none of the snapshot
+    # names, which would leave everything and say all was done.
+    name=$(zfs list -H -o name -- "$dataset") ||
+        die "cannot query dataset $dataset"
+    if [ "$name" != "$dataset" ]; then
+        warn "give the dataset's name, $name, not $dataset"
+        exit 2
+    fi
+    debug "today is $today"
 
-expired=$months_from
-while [ "$expired" -lt "$months_to" ]; do
-    expired=$((expired + 1))
-    [ "$expired" -ge "$floor" ] || continue
-    destroy "$(date_of "$expired")" || status=1
-done
+    # With -r: the datasets under it, itself first.
+    datasets=
+    if [ "$recursive" -eq 1 ]; then
+        datasets=$(zfs list -H -o name -t filesystem,volume -r -- "$dataset") ||
+            die "cannot list the datasets under $dataset"
+    fi
 
-# The run's destroys all done: its snapshot marks the last run for the
-# next, recursive when the run was.  Not with a destroy failed, so that
-# the next run, counting from the run before, tries it again; under -p
-# only a snapshot of that day.
-if [ "$status" -eq 0 ] && { [ "$pending" -eq 1 ] ||
-    listed "$dataset@$today" "$snapshots"; }; then
-    if [ "$recursive" -eq 1 ] || [ "$was" = recursive ]; then
-        value=recursive
+    # Failing here, today's snapshot is still taken, the backup that matters
+    # most; the run stops after it.
+    listing=1
+    list_snapshots || listing=0
+
+    # Today's snapshot first, so that nothing expires without its
+    # replacement; -p takes none, since a snapshot named after another day
+    # than the one it holds is never what is wanted.  zfs snapshot -r takes
+    # every descendant's or none, so one already holding today's would fail
+    # it: said before anything is taken.
+    pending=0
+    if [ "$prune_only" -eq 0 ]; then
+        if { [ "$listing" -eq 1 ] && listed "$dataset@$today" "$snapshots"; } ||
+            { [ "$listing" -eq 0 ] && snapshot_exists "$dataset@$today"; }; then
+            info "$dataset@$today already exists"
+        else
+            pending=1
+        fi
+    fi
+    if [ "$pending" -eq 1 ] && [ "$recursive" -eq 1 ] && [ "$listing" -eq 1 ]
+    then
+        held=0
+        while IFS= read -r ds; do
+            [ -n "$ds" ] && [ "$ds" != "$dataset" ] || continue
+            listed "$ds@$today" "$snapshots" || continue
+            warn "$ds holds $today already: zfs snapshot -r would fail"
+            held=1
+        done <<EOF
+$datasets
+EOF
+        [ "$held" -eq 0 ] ||
+            die "not taking or expiring anything under $dataset"
+    fi
+    if [ "$pending" -eq 1 ]; then
+        set -- snapshot
+        [ "$recursive" -eq 0 ] || set -- "$@" -r
+        run "$@" -- "$dataset@$today" || die "failed to create $dataset@$today"
+        if [ "$recursive" -eq 1 ]; then
+            taken=$datasets
+        else
+            taken=$dataset
+        fi
+        while IFS= read -r ds; do
+            [ -n "$ds" ] || continue
+            if [ "$dry_run" -eq 1 ]; then
+                info "would create $ds@$today"
+            else
+                info "created $ds@$today"
+            fi
+        done <<EOF
+$taken
+EOF
+        [ "$dry_run" -eq 1 ] && [ "$listing" -eq 1 ] || {
+            list_snapshots || listing=0
+        }
+    fi
+    [ "$listing" -eq 1 ] || die "cannot list the snapshots of $dataset"
+
+    # With -r the destroys reach the descendants, so each must hold the
+    # replacement the dataset holds: today's, or under -p its newest dated
+    # one.  A parent snapshot taken by an earlier run without -r leaves them
+    # without.  Under -n a snapshot -r still to come would give them all
+    # today's.  A dataset with no descendant has nothing to check.
+    # More than one line: the dataset and a descendant at least.
+    children=0
+    case $datasets in
+    *"$nl"*) children=1 ;;
+    esac
+    if [ "$recursive" -eq 1 ] && [ "$children" -eq 1 ]; then
+        if [ "$prune_only" -eq 0 ]; then
+            expect=$today
+            [ "$pending" -eq 0 ] || [ "$dry_run" -eq 0 ] || expect=
+        else
+            expect=$(newest_date) || die "cannot sort the snapshots of $dataset"
+            [ -n "$expect" ] ||
+                die "not expiring under $dataset: it has no dated snapshot" \
+                    "its descendants could be checked against"
+        fi
+        if [ -n "$expect" ]; then
+            missing=0
+            while IFS= read -r ds; do
+                [ -n "$ds" ] || continue
+                listed "$ds@$expect" "$snapshots" && continue
+                warn "$ds has no snapshot $expect"
+                missing=1
+            done <<EOF
+$datasets
+EOF
+            [ "$missing" -eq 0 ] ||
+                die "not expiring under $dataset: each needs $expect first"
+        fi
+    fi
+
+    # Each mark is walked from where the last run left it: the days
+    # without a run are expired too, and nothing from further back, where
+    # the snapshots left are ones somebody kept.  Only a mark set on the
+    # snapshot itself counts, not one it inherits from its dataset.
+    marks=$(zfs get -H -o name,value -s local -t snapshot -d 1 "$mark" \
+        "$dataset") || die "cannot read the marks of $dataset's snapshots"
+    last=$(last_run "$day") || die "cannot sort the snapshots of $dataset"
+    # A gap of one day is a run every day, which yesterday's walk covers.
+    if [ -n "$last" ] && [ $((day - last)) -gt 1 ] &&
+        [ $((day - last)) -gt "$gap_max" ]; then
+        warn "last run $(date_of "$last") is $((day - last)) days back, more" \
+            "than -g $gap_max: expiries due $(date_of $((last + 1))) to" \
+            "$(date_of $((day - 1))) not caught up"
+        last=$((day - 1))
+    elif [ -n "$last" ]; then
+        debug "last run was $(date_of "$last")"
     else
-        value=yes
+        last=$((day - 1))
+        debug "no earlier marked snapshot, expiring as from $(date_of "$last")"
     fi
-    run set "$mark=$value" "$dataset@$today" || {
-        log "cannot mark $dataset@$today: the next run will redo its share"
-        status=1
-    }
-fi
 
-exit "$status"
+    week_from=$((last - 7))
+    week_to=$((day - 7))
+    months_from=$(months_before "$last" 6)
+    months_to=$(months_before "$day" 6)
+
+    # Under -p the dataset's newest dated snapshot stands as the
+    # replacement: a run that would destroy it is refused.
+    if [ "$prune_only" -eq 1 ]; then
+        newest=$(newest_date) || die "cannot sort the snapshots of $dataset"
+        if [ -n "$newest" ] && due "$(day_of "$newest")"; then
+            die "the newest dated snapshot $dataset@$newest would be" \
+                "destroyed: not expiring"
+        fi
+    fi
+
+    # A rerun's snapshot already marked loses the mark until its destroys
+    # are done again, so that one failing now leaves the day unmarked; a
+    # value that is no mark is left alone.  One recursive stays so: the
+    # descendants' share of that day was done by the run that set it.
+    was=
+    case "$nl$marks$nl" in
+    *"$nl$dataset@$today${tab}recursive$nl"*) was=recursive ;;
+    *"$nl$dataset@$today${tab}yes$nl"*) was=yes ;;
+    esac
+    if [ -n "$was" ]; then
+        run inherit "$mark" "$dataset@$today" ||
+            die "cannot clear the mark of $dataset@$today"
+    fi
+
+    status=0
+
+    expired=$week_from
+    while [ "$expired" -lt "$week_to" ]; do
+        expired=$((expired + 1))
+        due "$expired" || continue
+        destroy "$(date_of "$expired")" || status=1
+    done
+
+    expired=$months_from
+    while [ "$expired" -lt "$months_to" ]; do
+        expired=$((expired + 1))
+        [ "$expired" -ge "$floor" ] || continue
+        destroy "$(date_of "$expired")" || status=1
+    done
+
+    # The run's destroys all done: its snapshot marks the last run for the
+    # next, recursive when the run was.  Not with a destroy failed, so that
+    # the next run, counting from the run before, tries it again; under -p
+    # only a snapshot of that day.
+    if [ "$status" -eq 0 ] && { [ "$pending" -eq 1 ] ||
+        listed "$dataset@$today" "$snapshots"; }; then
+        if [ "$recursive" -eq 1 ] || [ "$was" = recursive ]; then
+            value=recursive
+        else
+            value=yes
+        fi
+        run set "$mark=$value" "$dataset@$today" || {
+            warn "cannot mark $dataset@$today: the next run will redo its share"
+            status=1
+        }
+    fi
+
+    exit "$status"
+}
+
+main "$@"
