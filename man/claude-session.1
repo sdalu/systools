@@ -1,4 +1,4 @@
-.Dd December 13, 2026
+.Dd December 17, 2026
 .Dt CLAUDE-SESSION 1
 .Os
 .Sh NAME
@@ -258,8 +258,9 @@ When the session is running in a
 .Xr tmux 1
 pane, go to that pane: from outside tmux, attach a view of its own, a
 tmux session grouped with the pane's, made current there, and gone when
-the terminal leaves it, so that each terminal keeps its own current
-window; from inside, switch to the pane.
+the terminal leaves it or when the window it was opened on closes, so
+that each terminal keeps its own current window and none is left on
+another session's; from inside, switch to the pane.
 The pane is the one the lock recorded when
 .Nm
 started the session there, with or without

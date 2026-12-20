@@ -708,9 +708,10 @@ family_window() {
 # not given: from inside tmux, switch this client to it; from outside,
 # attach a view of its own, a session grouped with SESSION, so that each
 # terminal keeps its own current window, the view going when the terminal
-# leaves it.  With -n, the command is printed.
+# leaves it, or when the window it was opened on closes.  With -n, the
+# command is printed.
 tmux_go() {
-    local pane="$1" where
+    local pane="$1" where view
     if [ -n "${TMUX-}" ]; then
         set -- tmux ${2:+-S "$2"} switch-client -t "$pane"
     else
@@ -718,11 +719,18 @@ tmux_go() {
             where="$3 $4"
         else
             where=$(tmux ${2:+-S "$2"} display-message -p -t "$pane" \
-                '#{session_name} #{window_id}' 2> /dev/null) || where=
+                "$tmux_group_format"' #{window_id}' 2> /dev/null) || where=
             [ -n "$where" ] || err "tmux pane $pane is gone"
         fi
-        set -- tmux ${2:+-S "$2"} new-session -t "${where% *}" \; \
+        # The view ends with its window, not moving on to the group's
+        # next: a terminal left on another session's window is one the
+        # user may quit unaware.  The hook's command is parsed twice and
+        # expands no format, so the view's name is literal, and plain.
+        view=$(printf '%s' "${where% *}" | tr -c 'A-Za-z0-9_-' _)-v$$
+        set -- tmux ${2:+-S "$2"} new-session -t "${where% *}" -s "$view" \; \
             set-option destroy-unattached on \; \
+            set-hook window-unlinked \
+            "if -F '#{==:#{hook_window},${where#* }}' 'kill-session -t =$view'" \; \
             select-window -t "${where#* }" \; select-pane -t "$pane"
     fi
     if [ "$mode" = print ]; then
@@ -925,14 +933,19 @@ tmux_start() {
     tmux_go "$pane" "" "$(tmux_group "$made" "$win")" "$win"
 }
 
+# The group of a session, or the session when it is in none: a view made
+# from a pane reached through another view is named, and grouped, after
+# the group, not after that view.
+tmux_group_format='#{?session_group,#{session_group},#{session_name}}'
+
 # tmux_group MADE WINDOW — the tmux session a view of WINDOW is grouped
 # with: $CLAUDE_SESSION_TMUX when MADE says WINDOW was made there, else
-# one that holds it, it having been moved, or that one when tmux says
-# nothing.
+# the group of one that holds it, it having been moved, or that one when
+# tmux says nothing.
 tmux_group() {
     local g=
     [ -n "$1" ] ||
-        g=$(tmux display-message -p -t "$2" '#{session_name}' 2> /dev/null) ||
+        g=$(tmux display-message -p -t "$2" "$tmux_group_format" 2> /dev/null) ||
         g=
     printf '%s\n' "${g:-$CLAUDE_SESSION_TMUX}"
 }

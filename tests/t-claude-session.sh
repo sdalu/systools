@@ -694,9 +694,9 @@ check_in "$out" "'-e' 'XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR'" \
 check_in "$out" "'-e' 'CLAUDE_SESSIONS=$CLAUDE_SESSIONS' '-e' 'CLAUDE_SESSION_ROOTS=$CLAUDE_SESSION_ROOTS' '-e' 'CLAUDE_SESSION_TMUX=claude'" \
     "-t: the variables read passed to tmux"
 check_in "$out" "'-b' 'Beta'" "-t: the run inside on the session's name, with -b"
-check_in "$out" "'tmux' 'set-option' '-w' '-t' '@new' '@claude-window' 'Beta' ';' 'set-option' '-w' '-t' '@new' 'main-pane-width' '60%' ';' 'set-hook' '-w' '-t' '@new' 'pane-exited' 'select-layout -t @new'
+check_in "$(printf '%s\n' "$out" | sed 's/-v[0-9][0-9]*/-vPID/g')" "'tmux' 'set-option' '-w' '-t' '@new' '@claude-window' 'Beta' ';' 'set-option' '-w' '-t' '@new' 'main-pane-width' '60%' ';' 'set-hook' '-w' '-t' '@new' 'pane-exited' 'select-layout -t @new'
 'tmux' 'set-option' '-p' '-t' '%new' '@claude-pane' 'Beta' ';' 'select-layout' '-t' '@new' 'main-vertical'
-'tmux' 'new-session' '-t' 'claude' ';' 'set-option' 'destroy-unattached' 'on' ';' 'select-window' '-t' '@new' ';' 'select-pane' '-t' '%new'
+'tmux' 'new-session' '-t' 'claude' '-s' 'claude-vPID' ';' 'set-option' 'destroy-unattached' 'on' ';' 'set-hook' 'window-unlinked' 'if -F '\''#{==:#{hook_window},@new}'\'' '\''kill-session -t =claude-vPID'\''' ';' 'select-window' '-t' '@new' ';' 'select-pane' '-t' '%new'
 cd '$HOME/beta' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '-n' 'Beta'" \
     "-n -t: the window marked, its layout, the pane marked, a view of its own attached, and the claude command the run inside would run"
 export TMUX=/tmp/fake-tmux,1,0
@@ -859,8 +859,8 @@ export TMPDIR="$root/tmpd"
 tx -t Beta
 unset TMPDIR
 check_rc 0 "-t: exit 0"
-check_eq "$(tail -n 1 "$TMUX_LOG")" \
-    "tmux [new-session] [-t] [claude] [;] [set-option] [destroy-unattached] [on] [;] [select-window] [-t] [@7] [;] [select-pane] [-t] [%7]" \
+check_eq "$(tail -n 1 "$TMUX_LOG" | sed 's/-v[0-9][0-9]*/-vPID/g')" \
+    "tmux [new-session] [-t] [claude] [-s] [claude-vPID] [;] [set-option] [destroy-unattached] [on] [;] [set-hook] [window-unlinked] [if -F '#{==:#{hook_window},@7}' 'kill-session -t =claude-vPID'] [;] [select-window] [-t] [@7] [;] [select-pane] [-t] [%7]" \
     "-t, outside tmux: a view of its own, on the new pane"
 check_eq "$(ls -A "$root/tmpd")" "" "-t, gone to tmux: its temporary files removed"
 
@@ -891,8 +891,8 @@ unset TMPDIR
 check_rc 0 "-a, running in a pane: exit 0"
 check_eq "$(ls -A "$root/tmpd")" "" \
     "-a, gone to its pane: its temporary files removed"
-check_eq "$(tail -n 1 "$TMUX_LOG")" \
-    "tmux [-S] [/tmp/fake-tmux] [new-session] [-t] [Work] [;] [set-option] [destroy-unattached] [on] [;] [select-window] [-t] [@2] [;] [select-pane] [-t] [%7]" \
+check_eq "$(tail -n 1 "$TMUX_LOG" | sed 's/-v[0-9][0-9]*/-vPID/g')" \
+    "tmux [-S] [/tmp/fake-tmux] [new-session] [-t] [Work] [-s] [Work-vPID] [;] [set-option] [destroy-unattached] [on] [;] [set-hook] [window-unlinked] [if -F '#{==:#{hook_window},@2}' 'kill-session -t =Work-vPID'] [;] [select-window] [-t] [@2] [;] [select-pane] [-t] [%7]" \
     "-a, running in a pane, outside tmux: a view of its own, on its pane"
 check_not_in "$err" "[a]bort" "-a, running in a pane: nothing asked"
 check_eq "$(cat "$CLAUDE_LOG")" "" "-a, running in a pane: no claude"
@@ -923,9 +923,16 @@ check_in "$err" "Beta is running in tmux: no new conversation started" \
 tx -a -F Beta
 check_rc 2 "-a -F, running in a pane: a usage error"
 tx -n -a Beta
-check_eq "$out" \
-    "'tmux' '-S' '/tmp/fake-tmux' 'new-session' '-t' 'Work' ';' 'set-option' 'destroy-unattached' 'on' ';' 'select-window' '-t' '@2' ';' 'select-pane' '-t' '%7'" \
+check_eq "$(printf '%s\n' "$out" | sed 's/-v[0-9][0-9]*/-vPID/g')" \
+    "'tmux' '-S' '/tmp/fake-tmux' 'new-session' '-t' 'Work' '-s' 'Work-vPID' ';' 'set-option' 'destroy-unattached' 'on' ';' 'set-hook' 'window-unlinked' 'if -F '\''#{==:#{hook_window},@2}'\'' '\''kill-session -t =Work-vPID'\''' ';' 'select-window' '-t' '@2' ';' 'select-pane' '-t' '%7'" \
     "-n -a: the command printed"
+printf '/tmp/fake-tmux %%7 claude-v9 @2 Beta claude\n' > "$TMUX_PANES"
+tx -n -a Beta
+check_in "$out" "'new-session' '-t' 'claude' '-s' 'claude-v" \
+    "-a, its pane found through a view: a view named and grouped after the group"
+check_not_in "$out" "claude-v9" \
+    "-a, its pane found through a view: not named after that view"
+printf '/tmp/fake-tmux %%7 Work @2 Beta\n' > "$TMUX_PANES"
 tx -b Beta
 check_rc 3 "running in a pane, without -a: refused, as before"
 printf '/tmp/fake-tmux %%7 Work @2 Other\n' > "$TMUX_PANES"

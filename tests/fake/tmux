@@ -13,7 +13,8 @@
 # with $TMUX_ERROR when it is set.  list-panes prints $TMUX_LIST.
 # display-message -p -t PANE FORMAT fills FORMAT's pane_id, @claude-pane,
 # session_name and window_id from $TMUX_PANES, a line "SOCKET PANE SESSION
-# WINDOW MARK" each, the server the one -S names, and like tmux prints
+# WINDOW MARK [GROUP]" each, the server the one -S names, and the group or
+# the session for the conditional that picks one; like tmux, it prints
 # nothing, with status 0, for a pane not there.  new-session, new-window,
 # split-window and respawn-pane fail with $TMUX_NEW_ERROR when it is set;
 # with -P they print their -F format, the window @7 and the pane %7.
@@ -81,6 +82,9 @@ display-message)
     [ -f "${TMUX_PANES-}" ] || exit 0
     awk -v s="$socket" -v p="$pane" -v f="$format" '$1 == s && $2 == p {
         gsub(/#\{pane_id\}/, $2, f)
+        c = "#{?session_group,#{session_group},#{session_name}}"
+        if (i = index(f, c))
+            f = substr(f, 1, i - 1) ($6 != "" ? $6 : $3) substr(f, i + length(c))
         gsub(/#\{session_name\}/, $3, f)
         gsub(/#\{window_id\}/, $4, f)
         gsub(/#\{@claude-pane\}/, ($5 == "-" ? "" : $5), f)
