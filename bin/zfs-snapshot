@@ -33,6 +33,7 @@ readonly version=0.2.1
 prog=${0##*/}
 # Set on a snapshot once its run's destroys are all done
 mark=systools:expired
+tab=$(printf '\t')
 
 # zfs(8) lives in /sbin or /usr/sbin, which Linux cron's PATH and
 # an unprivileged Linux user's leave out.
@@ -206,20 +207,26 @@ EOF
     return "$rc"
 }
 
-# Print the newest real date the dataset's own snapshots are named
-# after, in $snapshots; nothing when none is.
+# Print the newest real date, from 0001-01-01, the dataset's own
+# snapshots are named after, in $snapshots; nothing when none is.  Fails
+# when the names cannot be sorted, which must not pass for none.
 newest_date() {
-    local name snap
-    printf '%s\n' "$snapshots" | LC_ALL=C sort -r | while IFS= read -r name; do
+    local names name snap d
+    names=$(printf '%s\n' "$snapshots" | LC_ALL=C sort -r) || return 1
+    while IFS= read -r name; do
         case $name in
         "$dataset@"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
         *) continue ;;
         esac
         snap=${name#"$dataset@"}
-        [ "$(date_of "$(day_of "$snap")")" = "$snap" ] || continue
+        d=$(day_of "$snap")
+        [ "$d" -ge "$floor" ] || continue
+        [ "$(date_of "$d")" = "$snap" ] || continue
         printf '%s\n' "$snap"
-        break
-    done
+        return 0
+    done <<EOF
+$names
+EOF
 }
 
 # Print the day number of the last run before day number $1: the
@@ -229,21 +236,28 @@ newest_date() {
 # a run with -r counts, or "yes", value exact.  Print nothing when there
 # is none.
 last_run() {
-    local names name snap d
+    local names line name value snap d
     # Newest name first, so the first date that qualifies is the answer
-    # and the older ones, however many, cost no arithmetic.
-    names=$(printf '%s\n' "$marks" |
-        awk -F '\t' -v r="$recursive" '
-            NF == 2 && ($2 == "recursive" || (!r && $2 == "yes")) { print $1 }' |
-        LC_ALL=C sort -r) || return 1
-    while IFS= read -r name; do
+    # and the older ones, however many, cost no arithmetic.  The sort's
+    # is the pipeline's status; the values are read by the shell, which
+    # cannot fail the way a filter could, into no run at all.
+    names=$(printf '%s\n' "$marks" | LC_ALL=C sort -r) || return 1
+    while IFS= read -r line; do
+        name=${line%%"$tab"*}
+        value=${line#*"$tab"}
+        [ "$name" != "$line" ] || continue
+        case $value in
+        recursive) ;;
+        yes) [ "$recursive" -eq 0 ] || continue ;;
+        *) continue ;;
+        esac
         case $name in
         "$dataset@"[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
         *) continue ;;
         esac
         snap=${name#"$dataset@"}
         d=$(day_of "$snap")
-        [ "$d" -lt "$1" ] || continue
+        [ "$d" -ge "$floor" ] && [ "$d" -lt "$1" ] || continue
         # 2026-02-31 has the shape of a date and is not one
         [ "$(date_of "$d")" = "$snap" ] || continue
         printf '%s\n' "$d"
@@ -252,6 +266,9 @@ last_run() {
 $names
 EOF
 }
+
+# Day numbers before 0001-01-01 are no dates the arithmetic holds.
+floor=$(day_of 0001-01-01)
 
 recursive=0
 gap_max=6
@@ -307,12 +324,19 @@ if [ "$(date_of "$day")" != "$today" ]; then
     exit 2
 fi
 
-# zfs says why on stderr: no such dataset, or zfs itself failing.
-zfs list -H -o name -- "$dataset" > /dev/null ||
+# zfs says why on stderr: no such dataset, or zfs itself failing.  A
+# path names a dataset to zfs list but matches none of the snapshot
+# names, which would leave everything and say all was done.
+name=$(zfs list -H -o name -- "$dataset") ||
     die "cannot query dataset $dataset"
+if [ "$name" != "$dataset" ]; then
+    log "give the dataset's name, $name, not $dataset"
+    exit 2
+fi
 debug "today is $today"
 
 # With -r: the datasets under it, itself first.
+datasets=
 if [ "$recursive" -eq 1 ]; then
     datasets=$(zfs list -H -o name -t filesystem,volume -r -- "$dataset") ||
         die "cannot list the datasets under $dataset"
@@ -389,13 +413,18 @@ fi
 # one.  A parent snapshot taken by an earlier run without -r leaves them
 # without.  Under -n a snapshot -r still to come would give them all
 # today's.  A dataset with no descendant has nothing to check.
-if [ "$recursive" -eq 1 ] && [ "$(printf '%s\n' "$datasets" | wc -l)" -gt 1 ]
-then
+# More than one line: the dataset and a descendant at least.
+children=0
+case $datasets in
+*"
+"*) children=1 ;;
+esac
+if [ "$recursive" -eq 1 ] && [ "$children" -eq 1 ]; then
     if [ "$prune_only" -eq 0 ]; then
         expect=$today
         [ "$pending" -eq 0 ] || [ "$dry_run" -eq 0 ] || expect=
     else
-        expect=$(newest_date)
+        expect=$(newest_date) || die "cannot sort the snapshots of $dataset"
         [ -n "$expect" ] ||
             die "not expiring under $dataset: it has no dated snapshot" \
                 "its descendants could be checked against"
@@ -440,8 +469,6 @@ week_from=$((last - 7))
 week_to=$((day - 7))
 months_from=$(months_before "$last" 6)
 months_to=$(months_before "$day" 6)
-# Day numbers before 0001-01-01 are no dates the arithmetic holds.
-floor=$(day_of 0001-01-01)
 
 # True when day number $1 falls due in this run.
 due() {
@@ -456,7 +483,7 @@ due() {
 # Under -p the dataset's newest dated snapshot stands as the
 # replacement: a run that would destroy it is refused.
 if [ "$prune_only" -eq 1 ]; then
-    newest=$(newest_date)
+    newest=$(newest_date) || die "cannot sort the snapshots of $dataset"
     if [ -n "$newest" ] && due "$(day_of "$newest")"; then
         die "the newest dated snapshot $dataset@$newest would be destroyed:" \
             "not expiring"
@@ -464,15 +491,24 @@ if [ "$prune_only" -eq 1 ]; then
 fi
 
 # A rerun's snapshot already marked loses the mark until its destroys
-# are done again, so that one failing now leaves the day unmarked.
+# are done again, so that one failing now leaves the day unmarked; a
+# value that is no mark is left alone.  One recursive stays so: the
+# descendants' share of that day was done by the run that set it.
+was=
 case "
-$marks" in
+$marks
+" in
 *"
-$dataset@$today	"*)
+$dataset@$today${tab}recursive
+"*) was=recursive ;;
+*"
+$dataset@$today${tab}yes
+"*) was=yes ;;
+esac
+if [ -n "$was" ]; then
     run inherit "$mark" "$dataset@$today" ||
         die "cannot clear the mark of $dataset@$today"
-    ;;
-esac
+fi
 
 status=0
 
@@ -496,7 +532,7 @@ done
 # only a snapshot of that day.
 if [ "$status" -eq 0 ] && { [ "$pending" -eq 1 ] ||
     listed "$dataset@$today" "$snapshots"; }; then
-    if [ "$recursive" -eq 1 ]; then
+    if [ "$recursive" -eq 1 ] || [ "$was" = recursive ]; then
         value=recursive
     else
         value=yes

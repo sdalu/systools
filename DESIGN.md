@@ -120,6 +120,14 @@ the next run as on the first.
 Under `-p` no snapshot is taken, so the dataset's newest dated one
 stands as the replacement, and a run that would destroy it is refused.
 
+Every guard reads its facts in a way whose failure cannot pass for
+"nothing there": names are sorted with the sort's status checked, and
+filtered by the shell, not by a filter in a pipeline whose status is
+the last command's; a line count is a shell test. And the dataset is
+refused unless given by the name zfs reports: a mountpoint names it to
+`zfs list`, but no snapshot name begins with it, so a run would match
+nothing and report all done.
+
 With `-r` the destroys reach the descendants, each snapshot by its
 name, so that one a descendant still holds goes even when the
 dataset's own is gone. Before anything goes, each descendant must hold

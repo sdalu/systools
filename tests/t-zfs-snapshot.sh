@@ -529,4 +529,75 @@ unmarked 2026-10-17
 on 2026-10-19 -vv tank/fs
 check_in "$err" "no earlier marked snapshot" "-vv: no marked snapshot, said so"
 
+# T1: no awk, sort or wc failing can pass for "nothing there".  awk
+# failing: the catch-up still counts from the marked run 3 days back.
+mkdir -p "$tmp/awkshim"
+# the script's own filter fails; the zfs stand-in's awk still works
+cat > "$tmp/awkshim/awk" <<SHIM
+#!/bin/sh
+case "\$*" in *"NF == 2"*) echo "awk: failing" >&2; exit 2 ;; esac
+exec $(command -v awk) "\$@"
+SHIM
+chmod +x "$tmp/awkshim/awk"
+pool 2026-10-10 2026-10-12 2026-10-16
+on_shim() {
+    PATH=$1:$PATH
+    shift
+    on "$@"
+    PATH=${PATH#*:}
+}
+on_shim "$tmp/awkshim" 2026-10-19 tank/fs
+check_eq "$(state)" "2026-10-16 2026-10-19 " "awk failing: the catch-up still done"
+# sort failing on the snapshot names only: the -p guard still holds.
+mkdir -p "$tmp/sortshim2"
+cat > "$tmp/sortshim2/sort" <<SHIM
+#!/bin/sh
+input=\$(cat)
+case \$input in *@2026-06-08*) echo "sort: failing" >&2; exit 2 ;; esac
+printf '%s\n' "\$input" | $(command -v sort) "\$@"
+SHIM
+chmod +x "$tmp/sortshim2/sort"
+pool 2026-06-08
+unmarked 2026-06-08
+on_shim "$tmp/sortshim2" 2026-06-20 -p 2026-06-15 tank/fs
+check_rc 1 "sort failing on the names: exit 1"
+check_eq "$(state)" "2026-06-08 " "sort failing on the names: the replacement kept"
+# wc failing: the -r check still runs.
+mkdir -p "$tmp/wcshim"
+printf '#!/bin/sh\nexit 2\n' > "$tmp/wcshim/wc"
+chmod +x "$tmp/wcshim/wc"
+pool 2026-06-08 2026-06-15
+printf 'tank/fs/child\ntank/fs/child@2026-06-08\n' >> "$ZFS_STATE"
+on_shim "$tmp/wcshim" 2026-06-15 -r tank/fs
+check_rc 1 "wc failing: the -r check still runs, exit 1"
+check_in "$(cat "$ZFS_STATE")" "tank/fs/child@2026-06-08" "wc failing: the child's snapshot kept"
+
+# T2: a name in year 0000 is neither a replacement nor a run.
+pool 0000-12-31
+printf 'tank/fs/child\ntank/fs/child@0000-12-31\ntank/fs/child@2026-06-08\n' >> "$ZFS_STATE"
+on 2026-06-20 -r -p 2026-06-15 tank/fs
+check_rc 1 "year 0000 as the replacement: refused, exit 1"
+check_in "$(cat "$ZFS_STATE")" "tank/fs/child@2026-06-08" "year 0000: the child's kept"
+
+# T3: a rerun clears only a mark, and keeps a recursive one recursive.
+pool 2026-10-12 2026-10-18 2026-10-19
+marked pending 2026-10-19
+export ZFS_FAIL='destroy*2026-10-12'
+on 2026-10-19 tank/fs
+unset ZFS_FAIL
+check_in "$(cat "$ZFS_STATE.props")" "tank/fs@2026-10-19	systools:expired	pending" \
+    "a value that is no mark: left as it was"
+pool 2026-10-18 2026-10-19
+marked recursive 2026-10-19
+on 2026-10-19 tank/fs
+check_in "$(cat "$ZFS_STATE.props")" "tank/fs@2026-10-19	systools:expired	recursive" \
+    "a rerun without -r: the recursive mark kept"
+
+# T4: a path is not the dataset's name: refused rather than matching
+# nothing and saying all was done.
+pool 2026-10-12 2026-10-18
+on 2026-10-19 -p 2026-10-19 /tank/fs
+check_rc 2 "a path for the dataset: a usage error"
+check_in "$err" "tank/fs" "a path for the dataset: the name given"
+
 finish

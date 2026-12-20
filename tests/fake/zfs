@@ -108,6 +108,10 @@ list)
         esac
         ;;
     *)
+        # a path names the dataset mounted there, at /NAME here
+        case $target in
+        /*) target=${target#/} ;;
+        esac
         has "$target" ||
             { printf "cannot open '%s'\n" "$target" >&2; exit 1; }
         printf '%s\n' "$target"

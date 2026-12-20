@@ -35,7 +35,9 @@ or
 for a run with
 .Fl r ,
 once all its destroys were done; a value inherited from the dataset is
-no mark.
+no mark, nor is one received with the snapshot by
+.Ql zfs receive :
+a replica's marks are its origin's runs, not this host's.
 A run with
 .Fl r
 counts only from a
@@ -109,6 +111,10 @@ The last run is then the newest marked snapshot earlier than
 and a later one is left alone.
 The dataset's newest dated snapshot, whatever its date, stands as the
 replacement: a run that would destroy it is refused, exit status 1.
+When a snapshot named after
+.Ar date
+exists, taken by hand or not, a replay that destroyed all it had to
+marks it as that day's run.
 It replays a day the job did not run, beyond what
 .Fl g
 catches up, or shows with
@@ -159,21 +165,32 @@ and an unprivileged Linux user's leave them out.
 Today's snapshot exists, unless
 .Fl p ,
 every snapshot due was destroyed, and the snapshot is marked as the
-last run.
+last run, under
+.Fl p
+the day's when there is one; with
+.Fl n ,
+all that would be so.
 .It 1
-The dataset could not be queried, as missing or with zfs failing, today
-could not be read, the snapshot could not be taken, a descendant lacks
-the replacement under
+Nothing was destroyed: the dataset could not be queried, as missing or
+with zfs failing; today could not be read; the snapshot could not be
+taken; the datasets under it, its snapshots or their marks could not be
+read or sorted; a mark could not be cleared; under
 .Fl r ,
-or the snapshots could not be listed, and nothing was destroyed; or a
-snapshot due could not be destroyed, after the others were tried, or
-the snapshot could not be marked, and the next run will redo the day.
+a descendant lacks the replacement or already holds today's, or with
+.Fl p
+the dataset has no dated snapshot to check them against; under
+.Fl p ,
+the replacement would be destroyed.
+Or a snapshot due could not be destroyed, after the others were tried,
+or the snapshot could not be marked, and the next run will redo the
+day.
 .It 2
 A usage error: a
 .Fl g
-that is not 0 to 6, or a
+that is not 0 to 6, a
 .Fl p
-that is not a date from 0001-01-01, an empty one included, among them.
+that is not a date from 0001-01-01, an empty one included, or a
+dataset given otherwise than by its name, a mountpoint say, among them.
 .El
 .Sh EXAMPLES
 The daily job, in root's crontab:
@@ -205,11 +222,17 @@ today's snapshot missing, and the one whose
 .Ql zfs snapshot
 then fails exits 1 without expiring anything.
 Run it from one job.
-A dataset moved under
-.Ar dataset ,
-or a descendant's snapshot destroyed by another job, while a
-.Fl r
-run goes escapes the check of the replacements it made first.
+More generally, another job changing the datasets or their snapshots
+while a run goes, a dataset moved or received under
+.Ar dataset
+or a snapshot destroyed, escapes the checks the run made first: they
+are not kept apart by a lock or a hold.
+Under
+.Fl n
+with
+.Fl r ,
+when the snapshots could not be listed, the descendants were not
+checked, and the run said what it would take before stopping.
 .Pp
 With
 .Fl r ,
