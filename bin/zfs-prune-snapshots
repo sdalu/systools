@@ -8,7 +8,8 @@
 # createtxg, the order the snapshots were taken, which is the range's
 # own: creation time counts whole seconds, and two snapshots of one
 # second would list the older first and move the cut past the newest.
-# Exit status: 0 success, 1 a dataset failed, 2 usage error.
+# Exit status: 0 success, 1 a dataset failed, 2 usage error (a snapshot
+# or a path given as a dataset among them, then nothing is destroyed).
 # shellcheck disable=SC3043  # local: not POSIX, but every target shell has it
 set -eu
 
@@ -129,6 +130,22 @@ if [ "$#" -eq 0 ]; then
     usage >&2
     exit 2
 fi
+
+# Checked before any prune, so that a bad operand destroys nothing.  A
+# snapshot lists as itself and would become the cut, destroying every
+# older snapshot of its dataset; a mountpoint is not a dataset's name.
+for dataset in "$@"; do
+    case $dataset in
+    *@*)
+        warn "give the dataset's name, not the snapshot $dataset"
+        exit 2
+        ;;
+    /*)
+        warn "give the dataset's name, not the path $dataset"
+        exit 2
+        ;;
+    esac
+done
 
 status=0
 for dataset in "$@"; do

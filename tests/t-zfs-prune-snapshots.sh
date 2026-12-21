@@ -86,6 +86,23 @@ for args in '-k x tank/a' '-k -1 tank/a' '-k 1x tank/a' '' '--keep=2 tank/a' \
     check_eq "$(state)" "$five " "refuses [$args]: nothing destroyed"
 done
 
+# A snapshot lists as itself, so taken for a dataset it would become
+# the cut and destroy every older snapshot; a mountpoint is no dataset's
+# name either.  Both are refused before anything is destroyed, even when
+# a good dataset comes first.
+for bad in tank/a@s3 /tank/a; do
+    for k in 0 1; do
+        # shellcheck disable=SC2086
+        pool $five
+        run zfs-prune-snapshots -k "$k" tank/a "$bad"
+        check_rc 2 "dataset operand $bad, -k $k: a usage error"
+        check_in "$err" "give the dataset's name" \
+            "dataset operand $bad, -k $k: says what to give"
+        check_eq "$(cat "$ZFS_LOG")" "" \
+            "dataset operand $bad, -k $k: nothing destroyed"
+    done
+done
+
 # Two snapshots taken in the same second: creation time cannot order
 # them, and zfs lists a tie in the order taken, older first, under
 # -S creation.  The newest is the last taken, s3, which must stay.

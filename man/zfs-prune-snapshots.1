@@ -86,7 +86,13 @@ named on stderr.
 .It 2
 A usage error, a
 .Fl k
-that is not a whole number among them.
+that is not a whole number among them, or a
+.Ar dataset
+that names a snapshot
+.Pq Ql tank/fs@snap
+or a path
+.Pq Ql /tank/fs ;
+nothing is destroyed then, not even for the datasets named before it.
 .El
 .Sh EXAMPLES
 Keep the three newest snapshots of a dataset and of every one under it:
