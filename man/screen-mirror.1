@@ -1,4 +1,4 @@
-.Dd October 18, 2026
+.Dd December 22, 2026
 .Dt SCREEN-MIRROR 1
 .Os
 .Sh NAME
@@ -38,7 +38,10 @@ is not it: a projector or a cheap HDMI switch commonly advertises
 .Ql --auto
 mirrors at 1024x768.
 By default every output taking part is set to the largest mode they
-all list, which is an exact, pixel-for-pixel mirror, but can pull the
+all list, which is an exact, pixel-for-pixel mirror when no output is
+turned a quarter
+.Pq see Sx CAVEATS ,
+but can pull the
 internal panel below its native resolution
 .Pq 1920x1200 to 1920x1080, against a 1080p projector .
 .Fl k
@@ -161,3 +164,16 @@ to drive.
 is the quick way back to one screen;
 .Xr screen-extend 1
 lays the outputs out side by side instead.
+.Pp
+Rotation is followed on the source with
+.Fl k
+only.
+Without it, a source turned a quarter covers HxW while each target
+covers WxH, so the mirror is no longer exact; and a target turned a
+quarter stays turned in either case.
+.Fl k
+keeps the source's rotation by giving
+.Xr xrandr 1
+its mode without
+.Fl -rotate ,
+which xrandr is relied on to keep.
