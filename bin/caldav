@@ -91,9 +91,14 @@ module CalDAV
                 wanted.include?(".") ? name.upcase == wanted : base == wanted
             end
 
-            # Every parameter of wanted (";TYPE=home") is among ours.
+            # Every parameter of wanted (";TYPE=home") is among ours, a
+            # value matching inside a comma list (";TYPE=work,pref").
             def params?(wanted)
-                have = params.upcase.split(";")
+                have = params.upcase.split(";").flat_map do |param|
+                    key, list = param.split("=", 2)
+                    values = list.to_s.delete('"').split(",")
+                    [param, *values.map { "#{key}=#{it}" }]
+                end
                 wanted.upcase.split(";").reject(&:empty?)
                       .all? { have.include?(it) }
             end
@@ -162,6 +167,14 @@ module CalDAV
         def items      = children.select { ITEMS.include?(it.name) }
         def parts      = children.reject { it.name == "VTIMEZONE" }
         def walk       = [self, *children.flat_map(&:walk)]
+
+        # The values of every name line (CATEGORIES), split on their
+        # unescaped commas, then unescaped.
+        def list(name)
+            all(name).flat_map do |value|
+                value.scan(/(?:\\.?|[^\\,])+/).map { unescape(it) }
+            end
+        end
 
         def as_json
             { name:, properties: lines.map(&:as_json),
@@ -243,9 +256,11 @@ module CalDAV
         module_function
 
         ZONEINFO = "/usr/share/zoneinfo"
+        ZONE_DB  = "/var/db/zoneinfo"
         DATE     = /\A(\d{4})(\d\d)(\d\d)\z/
         STAMP    = /\A(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(Z?)\z/
-        RELATIVE = /\A(?:(today|tomorrow)|\+(\d+)d?)(?:\s+|\z)/i
+        RELATIVE = /\A(?:(today|tomorrow)|\+(\d+)d?)\z/i
+        CLOCK    = /\A(\d{1,2}):(\d\d)\z/
         PERIOD   = /\A([+-])?P(?:(\d+)W)?(?:(\d+)D)?
                     (?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?\z/x
 
@@ -304,22 +319,43 @@ module CalDAV
             end
         end
 
-        # [Time, all_day] from the user: "2026-10-15" is a whole day;
-        # "2026-10-15 14:00", "14:00", "tomorrow 9:30", "+3 10:00" times.
-        # A bare time falls on base's day (today by default).
+        # [Time, all_day] from the user: "2026-10-15", "today",
+        # "tomorrow" and "+3" are whole days; any of them followed by a
+        # time ("2026-10-15 14:00", "+3 10:00"), or a time alone, which
+        # falls on base's day (today by default).  Nothing else: a day
+        # that does not exist or a word unknown raises, never moves.
         def parse(text, base = Time.now)
-            if (m = text.match(RELATIVE))
+            words = text.split
+            day   = day_of(words.first.to_s)
+            words.shift if day
+            raise ArgumentError, "invalid date: #{text}" if
+                words.size > 1 || (day.nil? && words.empty?)
+            return [day.to_time, true] if words.empty?
+
+            clock(day || base.to_date, words.first, text)
+        end
+
+        # The Date a day word names; nil when it is no day.
+        def day_of(word)
+            case word
+            when /\A\d{4}-\d\d-\d\d\z/ then Date.iso8601(word)
+            when RELATIVE
+                m = Regexp.last_match
                 days = m[2]&.to_i || (m[1].casecmp?("tomorrow") ? 1 : 0)
-                base = Date.today + days
-                rest = m.post_match.strip
-                return [base.to_time, true] if rest.empty?
-
-                text = "#{base} #{rest}"
+                Date.today + days
             end
-            return [Date.iso8601(text).to_time, true] if
-                text.match?(/\A\d{4}-\d\d-\d\d\z/)
+        end
 
-            [Time.parse(text, base), false]
+        # [Time, false] for "H:MM" on date.
+        def clock(date, word, text)
+            kind = word.include?(":") ? "time" : "date"
+            m = word.match(CLOCK) or
+                raise ArgumentError, "invalid #{kind}: #{text}"
+            hour, minute = m.captures.map(&:to_i)
+            raise ArgumentError, "invalid time: #{text}" if
+                hour > 23 || minute > 59
+
+            [Time.local(date.year, date.month, date.day, hour, minute), false]
         end
 
         # "DTSTART;VALUE=DATE:20261015", ";TZID=Europe/Paris:...T140000":
@@ -334,11 +370,47 @@ module CalDAV
             "#{name};TZID=#{tzid}:#{wall}"
         end
 
+        # The name of the local zone, the TZID times are written with:
+        # TZ, else /etc/localtime (else /var/db/zoneinfo, which names it
+        # where the file is a copy).  nil when it leads to no file of
+        # zoneinfo -- a POSIX rule, a file elsewhere -- and times are
+        # then written in UTC.
         def local_zone
             tz = ENV.fetch("TZ", "").delete_prefix(":")
-            return tz unless tz.empty?
+            return zone_at("/etc/localtime") || zone_db if tz.empty?
+            return zone_at(tz) if tz.start_with?("/")
 
-            File.readlink("/etc/localtime")[%r{zoneinfo/(.+)\z}, 1]
+            zone_named(tz)
+        end
+
+        # A relative TZ is the zone as given; posix/NAME is NAME, and
+        # right/..., localtime and posixrules are read as paths.
+        def zone_named(tz)
+            return if tz.split("/").include?("..")
+            return zone_named(tz.delete_prefix("posix/")) if
+                tz.start_with?("posix/")
+            path = tz.start_with?("right/") ||
+                   %w[localtime posixrules].include?(tz)
+            return zone_at(File.join(ZONEINFO, tz)) if path
+
+            tz if File.file?(File.join(ZONEINFO, tz))
+        end
+
+        # The zone a path leads to, followed through its links: the rest
+        # of the path under zoneinfo; nil anywhere else.
+        def zone_at(path)
+            real = File.realpath(path)
+            root = "#{File.realpath(ZONEINFO)}/"
+            real.delete_prefix(root) if real.start_with?(root) &&
+                                        File.file?(real)
+        rescue SystemCallError
+            nil
+        end
+
+        def zone_db
+            name = File.foreach(ZONE_DB).first.to_s.strip
+            name if !name.empty? && !name.split("/").include?("..") &&
+                    File.file?(File.join(ZONEINFO, name))
         rescue SystemCallError
             nil
         end
@@ -611,27 +683,52 @@ module CalDAV
                &.delete_prefix("path=")
         end
 
-        # The first entry for host in ~/.authinfo, then ~/.netrc (same
-        # syntax; # comments and backslash-continued lines are skipped).
+        # The first machine entry for host in ~/.authinfo, then ~/.netrc
+        # (same syntax; # comments and backslash-continued lines are
+        # skipped); else, as netrc(5) has it, the first default entry.
         def netrc(host)
-            %w[.authinfo .netrc].each do |name|
+            entries = %w[.authinfo .netrc].flat_map do |name|
                 file = File.join(Dir.home, name)
-                next unless File.readable?(file)
-
-                entry = netrc_entries(File.binread(file))
-                        .find { it["machine"] == host }
-                return entry if entry
+                File.readable?(file) ? netrc_entries(File.binread(file)) : []
             end
-            {}
+            entries.find { it["machine"] == host } ||
+                entries.find { it["default"] } || {}
         end
 
+        # Every entry, in order: { "machine" => host, "login" => ... },
+        # the default one with "default" => true.  A macdef's body, the
+        # lines up to the next blank one, is skipped.
         def netrc_entries(text)
-            words = text.gsub(/\\\r?\n/, "").lines
-                        .reject { it.lstrip.start_with?("#") }
-                        .join.split
-            words.slice_before("machine").filter_map do
-                it.each_slice(2).to_h if it.first == "machine"
+            entries = []
+            key = nil
+            macro = false
+            text.gsub(/\\\r?\n/, "").each_line do |line|
+                if macro
+                    macro = !line.strip.empty?
+                elsif !line.lstrip.start_with?("#")
+                    key, macro = netrc_words(line.split, entries, key)
+                end
             end
+            entries
+        end
+
+        # Adds a line's words to entries; returns the keyword still
+        # waiting for its value, and whether a macdef's body follows.
+        def netrc_words(words, entries, key)
+            macro = false
+            words.each do |word|
+                if key
+                    macro ||= key == "macdef"
+                    entries.last&.store(key, word) unless key == "macdef"
+                    key = nil
+                elsif word == "default"
+                    entries << { "default" => true }
+                else
+                    entries << {} if word == "machine"
+                    key = word
+                end
+            end
+            [key, macro]
         end
     end
 end
@@ -699,8 +796,9 @@ $op   = OptionParser.new do |op|
     op.on "-l", "--location=TEXT",   "Set the location"
     op.on "-D", "--description=TEXT", "Set the description"
     op.on       "--name=TEXT",       "props: set the display name"
-    op.on       "--color=RRGGBB",    "props: set the colour (hex)" do
-        it.match?(/\A#?(?:\h{6}|\h{8})?\z/) or
+    op.on       "--color=RRGGBB",    "props: set the colour (hex: RGB,",
+                "RRGGBB or RRGGBBAA)" do
+        it.match?(/\A(?:#?(?:\h{3}|\h{6}|\h{8}))?\z/) or
             raise OptionParser::InvalidArgument, it
         $opts[:color] = it.empty? ? it : "##{it.delete_prefix("#")}"
     end
@@ -845,7 +943,7 @@ end
 def span(item)
     from = item.line("DTSTART") or return starts(item)
     from, all_day = CalDAV::When.of(from)
-    to = item.line("DTEND")&.then { CalDAV::When.of(it).first }
+    to = ends_at(item, [from, all_day])
     to = (to.to_date - 1).to_time if to && all_day
     head = from.strftime(all_day ? "%F" : "%F %R")
     return head if to.nil? || to <= from
@@ -875,21 +973,25 @@ def item_json(item)
       status: item["STATUS"],
       **%w[LOCATION DESCRIPTION].to_h { [it.downcase.to_sym, item.text(it)] }
                                 .reject { |_, v| v.empty? },
-      categories: item.all("CATEGORIES")
-                      .flat_map { item.unescape(it).split(",") }
+      categories: item.list("CATEGORIES")
                       .then { it.empty? ? nil : it } }.compact
 end
 
 def end_json(item, (start, all_day))
-    stop = if (line = item.line("DTEND"))
-               CalDAV::When.of(line).first
-           elsif (period = item["DURATION"])
-               CalDAV::When.shift([start, all_day],
-                                  CalDAV::When.seconds(period)).first
-           end
-    return if stop.nil?
+    stop = ends_at(item, [start, all_day]) or return
 
     all_day ? (stop.to_date - 1).iso8601 : stop.iso8601
+end
+
+# Where an item ends: its DTEND, else its start and DURATION; nil
+# without either.
+def ends_at(item, (start, all_day))
+    if (line = item.line("DTEND"))
+        CalDAV::When.of(line).first
+    elsif (period = item["DURATION"])
+        CalDAV::When.shift([start, all_day],
+                           CalDAV::When.seconds(period)).first
+    end
 end
 
 def object_json(object, href)
@@ -910,30 +1012,71 @@ end
 
 def escape(text) = text.gsub(/([,;\\])/, '\\\\\1').gsub("\n", '\n')
 
-def apply_options(object)
+# -d first, so that "remove, then set" holds, then every option that
+# sets a property.  False, with the event left as it was, when the
+# options changed nothing and some -d matched nothing.
+def apply_options(object, fresh: false)
     item = object.main
     if $opts[:start] && object.items.any? { it["RECURRENCE-ID"] }
         die "#{object.uid} has modified occurrences that --start would " \
             "orphan; move it with edit"
     end
+    before = item.to_s
+    missed = delete_lines(item)
+    series_dates(object, item)
     { summary: "SUMMARY", location: "LOCATION",
       description: "DESCRIPTION" }.each do |key, prop|
         item.set("#{prop}:#{escape($opts[key])}") if $opts[key]
     end
-    reschedule(item)
+    reschedule(item, fresh:)
     alarm(item, $opts[:alarm]) if $opts[:alarm]
-    $opts[:delete].each do
-        warn "#{$op.program_name}: -d #{it} matched nothing" if
-            item.delete(it).zero?
-    end
     $opts[:set].each { item.set(it) }
     $opts[:add].each { item.add(it) }
+    unnamed_zone(object, item)
+    return false if missed && item.to_s == before
+
     item.touch
+    true
+end
+
+# A time of a zone with no name is written in UTC, which would move a
+# recurring event's occurrences at each change of clocks.  Checked once
+# every option is applied, so that an RRULE given by -s or -a counts.
+def unnamed_zone(object, item)
+    return unless item.line("RRULE") && CalDAV::When.local_zone.nil?
+    return if %i[start end due].none? do
+        $opts[it] && !CalDAV::When.parse($opts[it]).last
+    end
+
+    die "#{object.uid}: the local zone has no name " \
+        "(TZ=#{ENV.fetch("TZ", "")}), and a recurring event needs one: " \
+        "set TZ to a zone name"
+end
+
+# Applies every -d; true when one of them matched nothing.
+def delete_lines(item)
+    $opts[:delete].map do
+        next false if item.delete(it).positive?
+
+        warn "#{$op.program_name}: -d #{it} matched nothing"
+        true
+    end.any?
+end
+
+# EXDATE and RDATE name occurrences by their start, so a series that
+# has them is not moved: they would stay at the old times.
+def series_dates(object, item)
+    dates = item.line("EXDATE") || item.line("RDATE")
+    return unless $opts[:start] && dates
+
+    die "#{object.uid} has EXDATE or RDATE dates that --start would " \
+        "leave at the old times; move it with edit"
 end
 
 # --start, --end, --duration and --due; a moved event keeps its length,
-# and SEQUENCE goes up so that attendees' copies follow.
-def reschedule(item)
+# and SEQUENCE goes up so that attendees' copies follow (a new event
+# keeps the 0 it was made with).
+def reschedule(item, fresh: false)
     keys = %i[start end duration due]
     return if keys.none? { $opts[it] }
 
@@ -944,6 +1087,10 @@ def reschedule(item)
     finish(item, length)
     item.set(CalDAV::When.prop("DUE", *CalDAV::When.parse($opts[:due]))) if
         $opts[:due]
+    raise_sequence(item) unless fresh
+end
+
+def raise_sequence(item)
     item.set("SEQUENCE:#{item["SEQUENCE"].to_i + 1}")
 end
 
@@ -1061,17 +1208,21 @@ def cmd_list(dav, pattern = nil)
 end
 
 # [[label, url]...]: the selected calendar, or with --all every one
-# holding comp, labelled by name.
+# holding comp, labelled by name.  A calendar naming no components
+# holds them all (RFC 4791).
 def sources(dav, comp)
     return [[nil, dav.url]] unless $opts[:all]
 
-    dav.calendars.select { it.components.include?(comp) }
+    dav.calendars
+       .select { it.components.empty? || it.components.include?(comp) }
        .map { [it.name, it.url] }
 end
 
 def listed?(item, re)
-    fields = %w[SUMMARY LOCATION DESCRIPTION CATEGORIES]
-    re.nil? || fields.any? { re.match?(item.text(it)) }
+    return true if re.nil?
+
+    fields = %w[SUMMARY LOCATION DESCRIPTION].map { item.text(it) }
+    [*fields, *item.list("CATEGORIES")].any? { re.match?(it) }
 end
 
 def sort_key(item)
@@ -1112,10 +1263,11 @@ def cmd_add(dav)
         BEGIN:#{kind}
         UID:#{uid}
         CREATED:#{now}
+        SEQUENCE:0
         END:#{kind}
         END:VCALENDAR
     ICS
-    apply_options(object)
+    apply_options(object, fresh: true)
     store(dav, "#{uid}.ics", object)
 end
 
@@ -1123,7 +1275,9 @@ def cmd_set(dav, key)
     href = resolve(dav, key)[0]
     object, etag = dav.get(href)
     keep(object)
-    apply_options(object)
+    return warn("#{$op.program_name}: unchanged") unless
+        apply_options(object)
+
     store(dav, href, object, etag)
 end
 
@@ -1159,10 +1313,21 @@ def save_edit(dav, href, object, etag, path)
     if edited.to_s == object.to_s
         warn "#{$op.program_name}: unchanged"
     else
+        follow(object.main, edited.main) if object.main && edited.main
         edited.main&.touch
         store(dav, href, edited, etag)
     end
     true
+end
+
+# A new time raises SEQUENCE, so that attendees' copies follow, unless
+# the edit raised it already.
+def follow(old, item)
+    times = %w[DTSTART DTEND DURATION DUE]
+    return if times.all? { old.line(it) == item.line(it) }
+    return if item["SEQUENCE"].to_i > old["SEQUENCE"].to_i
+
+    item.set("SEQUENCE:#{old["SEQUENCE"].to_i + 1}")
 end
 
 def again?
@@ -1219,10 +1384,15 @@ def wrap(items, zones)
 end
 
 def read_utf8(file)
-    return File.read(file, encoding: "UTF-8") unless file == "-"
-
-    $stdin.set_encoding("UTF-8")
-    $stdin.read
+    if file == "-"
+        $stdin.set_encoding("UTF-8")
+        text = $stdin.read
+    else
+        text = File.read(file, encoding: "UTF-8")
+    end
+    text.valid_encoding? or
+        raise CalDAV::Error, "#{file == "-" ? "stdin" : file}: not UTF-8"
+    text
 end
 
 def cmd_delete(dav, key)

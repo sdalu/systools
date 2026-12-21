@@ -244,6 +244,184 @@ check_not_in "$(cat "$cals/Default/.props")" "calendar-description" \
     "props -D '': removed"
 cal props --color red
 check_rc 2 "props --color red: exit 2"
+cal props --color '#'
+check_rc 2 "props --color '#', no digits: exit 2"
+cal props --color '#12345'
+check_rc 2 "props --color, five digits: exit 2"
+cal props --color '#abc'
+check_in "$out" "color	#abc" "props --color: three digits, #RGB, set"
+
+# --- the options' order, times and series ----------------------------------
+
+event "$cals/Default/loc.ics" loc-1 Loc \
+    :20261120T090000Z :20261120T100000Z 'LOCATION:Old'
+cal set loc-1 -d LOCATION -l New
+check_in "$(cat "$cals/Default/loc.ics")" "LOCATION:New" \
+    "set -d LOCATION -l: -d first, so the new location stays"
+
+event "$cals/Default/tag.ics" tag-1 Tag \
+    :20261120T110000Z :20261120T120000Z 'X-TAG;TYPE=work,pref:w' \
+    'X-TAG;TYPE=home:h'
+cal set tag-1 -d 'X-TAG;TYPE=work'
+check_not_in "$(cat "$cals/Default/tag.ics")" "X-TAG;TYPE=work" \
+    "set -d PROP;PARAM: matches a value inside a comma list"
+check_in "$(cat "$cals/Default/tag.ics")" "X-TAG;TYPE=home:h" \
+    "set -d PROP;PARAM: the other line kept"
+saved=$(cat "$cals/Default/tag.ics")
+cal set tag-1 -d X-NONE
+check_in "$err" "matched nothing" "set -d matching nothing: said so"
+check_not_in "$(verbs)" "PUT" "set -d matching nothing, alone: nothing stored"
+check_eq "$(cat "$cals/Default/tag.ics")" "$saved" \
+    "set -d matching nothing, alone: the event unchanged"
+
+event "$cals/Default/weekly.ics" weekly-1 Weekly \
+    :20261102T090000Z :20261102T100000Z 'RRULE:FREQ=WEEKLY;COUNT=5' \
+    EXDATE:20261109T090000Z
+saved=$(cat "$cals/Default/weekly.ics")
+cal set weekly-1 --start '2026-11-02 10:00'
+check_rc 1 "set --start, a series with EXDATE: exit 1"
+check_in "$err" "EXDATE" "set --start, a series with EXDATE: said so"
+check_not_in "$(verbs)" "PUT" "set --start, a series with EXDATE: nothing stored"
+check_eq "$(cat "$cals/Default/weekly.ics")" "$saved" \
+    "set --start, a series with EXDATE: the event unchanged"
+cal set weekly-1 -d EXDATE --start '2026-11-02 10:00'
+check_rc 0 "set -d EXDATE --start: the dates removed first, then moved"
+check_in "$(cat "$cals/Default/weekly.ics")" "DTSTART;TZID=UTC:20261102T100000" \
+    "set -d EXDATE --start: moved"
+
+# The local zone is named by reference when TZ leads to a file of
+# zoneinfo; any other is written in UTC, the same instant, and never
+# into a recurring event.  TZ is exported: an assignment before a
+# function does not reach its commands under every sh.
+zi=/usr/share/zoneinfo
+# zone_add TZ — add -n an event at 12:00 on 2026-11-13 under TZ.
+zone_add() {
+    export TZ="$1"
+    cal -n add -S Zone --start '2026-11-13 12:00'
+    export TZ=UTC
+}
+zone_add :UTC
+check_in "$out" "DTSTART;TZID=UTC:20261113T120000" "TZ=:UTC: TZID=UTC"
+if [ -f "$zi/Europe/Paris" ]; then
+    zone_add "$zi/Europe/Paris"
+    check_in "$out" "DTSTART;TZID=Europe/Paris:20261113T120000" \
+        "TZ, a path into zoneinfo: the zone's name"
+    cp -- "$zi/Europe/Paris" "$tmp/paris"
+    zone_add "$tmp/paris"
+    check_in "$out" "DTSTART:20261113T110000Z" \
+        "TZ, a zone file elsewhere: UTC, the same instant"
+    check_not_in "$out" "TZID=" "TZ, a zone file elsewhere: no TZID"
+else
+    pass "skipped: no $zi/Europe/Paris here"
+fi
+if [ -f "$zi/posix/Europe/Paris" ]; then
+    zone_add posix/Europe/Paris
+    check_in "$out" "DTSTART;TZID=Europe/Paris:20261113T120000" \
+        "TZ=posix/NAME: the zone NAME"
+else
+    pass "skipped: no $zi/posix/Europe/Paris here"
+fi
+zone_add :/etc/localtime
+check_not_in "$out" "TZID=/" "TZ=:/etc/localtime: no path as the TZID"
+posix='CET-1CEST,M3.5.0,M10.5.0/3'
+zone_add "$posix"
+check_in "$out" "DTSTART:20261113T110000Z" \
+    "TZ, a POSIX rule: UTC, the same instant"
+check_not_in "$out" "TZID=" "TZ, a POSIX rule: no TZID"
+saved=$(cat "$cals/Default/weekly.ics")
+export TZ="$posix"
+cal set weekly-1 --start '2026-11-02 11:00'
+export TZ=UTC
+check_rc 1 "set --start, a series, a zone with no name: exit 1"
+check_in "$err" "a recurring event needs one" \
+    "set --start, a series, a zone with no name: said so"
+check_not_in "$(verbs)" "PUT" \
+    "set --start, a series, a zone with no name: nothing stored"
+check_eq "$(cat "$cals/Default/weekly.ics")" "$saved" \
+    "set --start, a series, a zone with no name: the event unchanged"
+export TZ="$posix"
+cal add -S Rec -s 'RRULE:FREQ=WEEKLY' --start '2026-11-25 12:00'
+export TZ=UTC
+check_rc 1 "add -s RRULE, a zone with no name: exit 1"
+check_not_in "$(verbs)" "PUT" "add -s RRULE, a zone with no name: nothing stored"
+
+for when in '2026-11-31 10:00' 'friday 10:00' '24:00' '2026-11-20 9:60' \
+    'tomorrow 9:30 extra'; do
+    cal add -S Bad --start "$when"
+    check_rc 2 "add --start '$when': exit 2"
+    check_in "$err" "invalid" "add --start '$when': said invalid"
+    check_not_in "$(verbs)" "PUT" "add --start '$when': nothing stored"
+done
+
+event "$cals/Default/board.ics" board-1 "Meeting B" \
+    :20261120T130000Z :20261120T140000Z CATEGORIES:Work CATEGORIES:Board
+# shellcheck disable=SC2086
+cal $nov list '^board$'
+check_in "$out" "board-1" "list REGEX: matches a second CATEGORIES line"
+
+{
+    printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:dur-1\r\n'
+    printf 'SUMMARY:Dur\r\nDTSTART:20261122T090000Z\r\nDURATION:PT2H\r\n'
+    printf 'CATEGORIES:Research\\, Development,Ops\r\n'
+    printf 'END:VEVENT\r\nEND:VCALENDAR\r\n'
+} > "$cals/Default/dur.ics"
+# shellcheck disable=SC2086
+cal $nov list '^dur$'
+check_eq "$out" "2026-11-22 09:00-11:00	Dur	dur-1" \
+    "list: an event with a DURATION shows its end"
+# shellcheck disable=SC2086
+cal $nov -j list '^dur$'
+# shellcheck disable=SC2016  # Ruby, not shell
+check_eq "$(printf '%s' "$out" | ruby -rjson -e \
+    'puts JSON.parse($stdin.read).first["categories"].join("|")')" \
+    "Research, Development|Ops" \
+    "-j list: categories split on unescaped commas only"
+
+event "$cals/Default/move.ics" move-1 Move \
+    :20261121T090000Z :20261121T100000Z SEQUENCE:0
+cat > "$tmp/ed-move" <<'EOF'
+#!/bin/sh
+awk '{ sub(/^DTSTART:20261121T090000Z/, "DTSTART:20261121T110000Z")
+       sub(/^DTEND:20261121T100000Z/, "DTEND:20261121T120000Z"); print }' \
+    "$1" > "$1.new" && mv -f -- "$1.new" "$1"
+EOF
+EDITOR="sh $tmp/ed-move" cal edit move-1
+check_rc 0 "edit, a new time: succeeds"
+check_in "$(cat "$cals/Default/move.ics")" "SEQUENCE:1" \
+    "edit, a new time: SEQUENCE raised"
+cat > "$tmp/ed-title" <<'EOF'
+#!/bin/sh
+awk '{ sub(/^SUMMARY:Move/, "SUMMARY:Moved"); print }' "$1" \
+    > "$1.new" && mv -f -- "$1.new" "$1"
+EOF
+EDITOR="sh $tmp/ed-title" cal edit move-1
+check_in "$(cat "$cals/Default/move.ics")" "SEQUENCE:1" \
+    "edit, the same time: SEQUENCE left alone"
+
+cal add -S Fresh --start '2026-11-23 12:00'
+check_in "$(cat "$(grep -l '^SUMMARY:Fresh' "$cals/Default"/*.ics)")" \
+    "SEQUENCE:0" "add: a new event's SEQUENCE is 0"
+
+mkdir -p "$cals/Other"
+printf 'kind=calendar\ndisplayname=Other\n' > "$cals/Other/.props"
+event "$cals/Other/other.ics" other-1 Elsewhere \
+    :20261124T090000Z :20261124T100000Z
+# shellcheck disable=SC2086
+cal $nov -A list elsewhere
+check_eq "$out" "Other	2026-11-24 09:00-10:00	Elsewhere	other-1" \
+    "-A list: a calendar naming no components holds them all"
+rm -rf -- "$cals/Other"
+
+{
+    printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:l-1\r\n'
+    printf 'SUMMARY:Caf\351\r\nDTSTART:20261110T090000Z\r\n'
+    printf 'END:VEVENT\r\nEND:VCALENDAR\r\n'
+} > "$tmp/latin1.ics"
+cal import "$tmp/latin1.ics"
+check_rc 1 "import, a file not in UTF-8: exit 1"
+check_in "$err" "$tmp/latin1.ics: not UTF-8" \
+    "import, a file not in UTF-8: the file named"
+check_not_in "$(verbs)" "PUT" "import, a file not in UTF-8: nothing stored"
 
 # --- credentials -----------------------------------------------------------
 
@@ -277,6 +455,34 @@ check_rc 1 "no -U and no user: exit 1"
 check_in "$err" "no user given (--user, CALDAV_USER or EMAIL), and no --url" \
     "no -U and no user: said so, before looking up any server"
 rm -f -- "$HOME/.authinfo"
+
+# netrc(5): the default entry serves a host no machine entry names, and
+# a macdef's body runs to the next blank line.
+printf 'machine mail.example.org login a@example.org password x\n%s\n' \
+    'default login anonymous password me@' > "$HOME/.netrc"
+run caldav -u "$user" -p secret -U "$url" calendars
+check_rc 0 "a netrc default entry, -u and -p given: succeeds"
+printf 'default login dflt@example.org password fromdefault\n' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run caldav -U "$url" calendars
+check_in "$(cat "$dav_log")" "user=dflt@example.org" \
+    "a netrc default entry: the fallback for a host no entry names"
+printf 'default login dflt@example.org password x\n%s\n' \
+    'machine 127.0.0.1 login netrc@example.org password fromfile' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run caldav -U "$url" calendars
+check_in "$(cat "$dav_log")" "user=netrc@example.org" \
+    "a netrc default entry: after the host's machine entry"
+printf 'macdef init\nmachine 127.0.0.1 login macro@example.org\n\n%s\n' \
+    'machine 127.0.0.1 login netrc@example.org password fromfile' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run caldav -U "$url" calendars
+check_in "$(cat "$dav_log")" "user=netrc@example.org" \
+    "a netrc macdef: its body skipped, up to the blank line"
+rm -f -- "$HOME/.netrc"
 
 # $EMAIL: after CALDAV_USER and the entry's login, before nothing else.
 export EMAIL=mail@example.org CALDAV_PASSWORD=envpw

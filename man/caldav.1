@@ -94,6 +94,7 @@ When several files hold the same UID, the last one wins, so a
 .Fl B
 directory restores to its newest copies.
 An object the server refuses is reported and the others still go.
+A file not in UTF-8 is refused, and nothing is imported.
 .It Cm delete Ar event
 The event deleted, the whole series of a recurring one.
 .It Cm backup Op Ar file
@@ -140,6 +141,13 @@ or a day counted from today, with or without a time:
 .Ql today ,
 .Ql "tomorrow 9:30" ,
 .Ql "+3 10:00" .
+Nothing else is taken: a day that does not exist
+.Pq Ql 2026-11-31 ,
+a time out of range
+.Pq Ql 24:00
+or a word not among these
+.Pq Ql friday
+is a usage error.
 A date as the end is the last day, inclusive.
 A
 .Ar length
@@ -148,12 +156,24 @@ is a number of minutes
 or weeks, days, hours and minutes
 .Pq Ql 1h30m , Ql 2d , Ql 1w .
 Times are written in the local time zone, named by reference
-.Pq Ql DTSTART;TZID=Europe/Paris ,
-the zone of
+.Pq Ql DTSTART;TZID=Europe/Paris
+when
 .Ev TZ
-or of
-.Pa /etc/localtime ;
-whole days as dates.
+or
+.Pa /etc/localtime
+leads to a file of
+.Pa /usr/share/zoneinfo
+.Po
+or, for a copied
+.Pa /etc/localtime ,
+when
+.Pa /var/db/zoneinfo
+names one
+.Pc ;
+a zone that has no such name, a POSIX rule or a file elsewhere, is
+written in UTC, the same instant.
+A recurring event is not given such a time, since its occurrences
+would move at each change of clocks; whole days as dates.
 .Pp
 Every change is conditional, so a newer version is never overwritten:
 an event is created only where none is
@@ -169,7 +189,8 @@ and
 .Ql LAST-MODIFIED ,
 and a new time also raises its
 .Ql SEQUENCE ,
-so that attendees' copies follow.
+so that attendees' copies follow; a new event starts at
+.Ql SEQUENCE:0 .
 .Ss The server and the calendar
 With
 .Fl U ,
@@ -209,12 +230,21 @@ terminal.
 In those files, lines starting with
 .Ql #
 are skipped, and a trailing backslash joins a line to the next.
+As in
+.Xr netrc 5 ,
+the
+.Ql default
+entry serves a host that no
+.Ql machine
+entry names, in either file, and the body of a
+.Ql macdef ,
+up to the next blank line, is skipped.
 .Sh OPTIONS
 .Bl -tag -width Ds
 .It Fl A , Fl -all
 .Cm list :
 every calendar holding the component listed, each line starting with
-the calendar's name.
+the calendar's name; one naming no components holds them all.
 .It Fl a Ar line , Fl -add Ns = Ns Ar line
 Add an iCalendar content line, such as
 .Ql CATEGORIES:Work ,
@@ -240,8 +270,8 @@ by default.
 .It Fl -color Ns = Ns Ar rrggbb
 .Cm props :
 set the colour, in hex, with or without its
-.Ql # ,
-and with an alpha byte if wanted.
+.Ql # :
+three digits, six, or eight with an alpha byte.
 .It Fl D Ar text , Fl -description Ns = Ns Ar text
 Set the description, of the event or, for
 .Cm props ,
@@ -255,7 +285,12 @@ in the form
 removes them all,
 .Ql ATTENDEE:mailto:jo@example.org
 that one; repeatable.
-One matching nothing is warned about.
+A parameter matches inside a comma list too:
+.Ql X-TAG;TYPE=work
+removes
+.Ql X-TAG;TYPE=work,pref .
+One matching nothing is warned about, and when no other option changed
+the event, nothing is stored.
 .It Fl -debug
 Print the HTTP exchange on stderr.
 .It Fl -due Ns = Ns Ar when
@@ -304,17 +339,31 @@ The password
 Set the summary, the event's title.
 .It Fl s Ar line , Fl -set Ns = Ns Ar line
 Replace every content line of that name by this one; repeatable.
-.Fl d ,
+.Fl d
+is applied first, so that a property removed and set again keeps its
+new value, then the options that set one
+.Po
+.Fl S ,
+.Fl l ,
+.Fl D ,
+the times,
+.Fl -alarm
+.Pc ,
 then
 .Fl s ,
 then
-.Fl a
-are applied, to the event itself and not to its modified occurrences.
+.Fl a ,
+to the event itself and not to its modified occurrences.
 .It Fl -start Ns = Ns Ar when
 Set the start.
 An event moved by its start alone keeps its length.
 A recurring event with modified occurrences is not moved, since they
-would be orphaned;
+would be orphaned, nor one with
+.Ql EXDATE
+or
+.Ql RDATE
+dates, which would stay at the old times
+.Pq unless Fl d No removes them ;
 .Cm edit
 moves it.
 .It Fl T , Fl -todo
@@ -364,6 +413,13 @@ The user and password, as the entry of the server
 Where
 .Fl B
 saves events by default.
+.It Pa /etc/localtime , Pa /var/db/zoneinfo
+The local time zone when
+.Ev TZ
+is unset, and its name when
+.Pa /etc/localtime
+is a copy, not a link into
+.Pa /usr/share/zoneinfo .
 .El
 .Sh EXIT STATUS
 .Bl -tag -width Ds -compact
@@ -374,7 +430,9 @@ A failure: the server or the network failed or refused, no event or
 several matched, the event changed on the server meanwhile, some
 objects of an
 .Cm import
-were refused, or there is no user or password.
+were refused or a file is not in UTF-8, a recurring event cannot be
+moved or would get a time of a zone with no name, or there is no user
+or password.
 .It 2
 A usage error: an unknown option or command, a missing argument, a
 .Ar when ,
