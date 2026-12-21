@@ -306,7 +306,7 @@ scanned() {
 # nothing when none, an error when two directories under the roots infer
 # NAME.
 find_dir() {
-    local f pid newest title
+    local f pid newest title n
     f=$(dir_of "$1")
     if [ -n "$f" ]; then
         printf '%s\n' "$f"
@@ -322,9 +322,11 @@ find_dir() {
         fi
     done
     scanned | awk -F '\t' -v n="$1" '$1 == n { print $2 }' > "$tmp/found"
-    case $(wc -l < "$tmp/found") in
-    *0) ;;
-    *1)
+    # A number, not a pattern: wc pads it, and 10 ends like 0.
+    n=$(wc -l < "$tmp/found")
+    case $((n)) in
+    0) ;;
+    1)
         cat -- "$tmp/found"
         return 0
         ;;
@@ -419,40 +421,53 @@ activity() {
 }
 
 # registry_pid FILE — the pid of the Claude Code session the registry
-# record FILE describes, when it runs: a live pid, and when the record
-# says when it started, a process no younger than that, give or take a
-# minute.  A Claude that died without removing its record leaves a pid
-# another process may since have taken, which would pass for it.  When ps
-# cannot say how old the process is, the live pid is taken.
+# record FILE describes, when it runs, as live_pid says.
 registry_pid() {
-    local pid started age
+    local pid started
     pid=$(sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p' "$1")
-    [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null || return 0
     started=$(sed -n 's/.*"startedAt":\([0-9][0-9]*\).*/\1/p' "$1")
-    age=$(ps -p "$pid" -o etimes= 2> /dev/null | tr -d ' ') || age=
-    case $started:$age in
-    ????*:[0-9]*)
+    case $started in
+    ????*) started=${started%???} ;;
+    *) started= ;;
+    esac
+    live_pid "$pid" "$started"
+}
+
+# live_pid PID [STARTED] — PID when it runs and, given STARTED, the epoch
+# second the record naming it was made, a process no younger than that,
+# give or take a minute; nothing otherwise.  A process that died without
+# removing its record leaves a pid another process may since have taken,
+# which would pass for it.  When ps cannot say how old the process is,
+# the live pid is taken.
+live_pid() {
+    local age
+    [ -n "$1" ] && kill -0 "$1" 2> /dev/null || return 0
+    age=$(ps -p "$1" -o etimes= 2> /dev/null | tr -d ' ') || age=
+    case ${2-}:$age in
+    ?*:[0-9]*)
         case $age in *[!0-9]*) ;; *)
-            [ $(($(date +%s) - age)) -le $((${started%???} + 60)) ] ||
-                return 0
+            [ $(($(date +%s) - age)) -le $(($2 + 60)) ] || return 0
             ;;
         esac
         ;;
     esac
-    printf '%s\n' "$pid"
+    printf '%s\n' "$1"
 }
 
 # holder NAME — the pid of the live claude-session holding NAME.lock in
-# $rundir, which it keeps while its claude runs; nothing when none does.
+# $rundir, which it keeps while its claude runs, as live_pid says from the
+# time the lock notes; nothing when none does.
 holder() {
-    local pid
+    local pid started
     pid=$(cat -- "$rundir/$1.lock/pid" 2> /dev/null) || return 0
     case $pid in
     '' | *[!0-9]*) return 0 ;;
     esac
-    if kill -0 "$pid" 2> /dev/null; then
-        printf '%s\n' "$pid"
-    fi
+    started=$(cat -- "$rundir/$1.lock/started" 2> /dev/null) || started=
+    case $started in
+    *[!0-9]*) started= ;;
+    esac
+    live_pid "$pid" "$started"
 }
 
 # running_pid NAME — the pid of a live session named NAME: a claude-session
@@ -588,6 +603,7 @@ claim() {
     mkdir -- "$rundir/$1.lock"
     held=$rundir/$1.lock
     printf '%s\n' "$$" > "$held/pid"
+    date +%s > "$held/started"
     printf '%s\n' "$2" > "$held/dir"
     # Where it runs in tmux, for -a and -t to go to: the server's socket
     # and the pane.
@@ -709,6 +725,16 @@ show() {
     printf '\n'
 }
 
+# tmux_literal WORD — sets literal to WORD as tmux must be given it to
+# read WORD back: tmux takes a word ending in ';' for one ending its
+# command, unless a '\' comes before that ';', and then drops the '\'.
+tmux_literal() {
+    case $1 in
+    *';') literal="${1%;}\\;" ;;
+    *) literal=$1 ;;
+    esac
+}
+
 # tmux_do COMMAND... — tmux COMMAND, its output passed on; a failure is an
 # error, with tmux's message.
 tmux_do() {
@@ -754,7 +780,7 @@ family_window() {
 # leaves it, or when the window it was opened on closes.  With -n, the
 # command is printed.
 tmux_go() {
-    local pane="$1" where view
+    local pane="$1" where view literal
     if [ -n "${TMUX-}" ]; then
         set -- tmux ${2:+-S "$2"} switch-client -t "$pane"
     else
@@ -770,11 +796,12 @@ tmux_go() {
         # user may quit unaware.  The hook's command is parsed twice and
         # expands no format, so the view's name is literal, and plain.
         view=$(printf '%s' "${where% *}" | tr -c 'A-Za-z0-9_-' _)-v$$
-        set -- tmux ${2:+-S "$2"} new-session -t "${where% *}" -s "$view" \; \
+        tmux_literal "${where% *}"
+        set -- tmux ${2:+-S "$2"} new-session -t "$literal" -s "$view" \; \
             set-option destroy-unattached on \; \
             set-hook window-unlinked \
-            "if -F '#{==:#{hook_window},${where#* }}' 'kill-session -t =$view'" \; \
-            select-window -t "${where#* }" \; select-pane -t "$pane"
+            "if -F '#{==:#{hook_window},${where##* }}' 'kill-session -t =$view'" \; \
+            select-window -t "${where##* }" \; select-pane -t "$pane"
     fi
     if [ "$mode" = print ]; then
         show "$@"
@@ -830,9 +857,11 @@ go_pane() {
 # environment, not the caller's.  When that run fails, its pane is marked
 # @claude-exit and waits for Enter, so that its message is read.  With -n,
 # the tmux commands are printed, new ids as @new and %new, and it returns
-# for the claude command to be printed after them.
+# for the claude command to be printed after them.  Every word of the
+# command is passed so that tmux reads it back whole (tmux_literal).
 tmux_start() {
     local s n dir self table_path pane win first ended dead made own after ids
+    local arg ts literal
     s=$1
     n=$2
     dir=$3
@@ -869,6 +898,8 @@ tmux_start() {
     [ -z "$config_given" ] ||
         set -- -e "CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR" "$@"
 
+    tmux_literal "$CLAUDE_SESSION_TMUX"
+    ts=$literal
     run_lock
     tmux_scan
     # made: the window is new, in $CLAUDE_SESSION_TMUX; own: it is a
@@ -891,7 +922,7 @@ tmux_start() {
         if [ -n "$after" ]; then
             set -- new-window -d -a -t "$after" -n "$s" \
                 -P -F '#{window_id} #{pane_id}' "$@"
-        elif tmux has-session -t "=$CLAUDE_SESSION_TMUX" 2> /dev/null; then
+        elif tmux has-session -t "=$ts" 2> /dev/null; then
             made=1
             set -- new-window -d -t "=$CLAUDE_SESSION_TMUX:" -n "$s" \
                 -P -F '#{window_id} #{pane_id}' "$@"
@@ -909,7 +940,7 @@ tmux_start() {
             set -- split-window -b -d -t "$first" -P -F '#{pane_id}' "$@"
         elif [ -n "$win" ]; then
             set -- split-window -d -t "$win" -P -F '#{pane_id}' "$@"
-        elif tmux has-session -t "=$CLAUDE_SESSION_TMUX" 2> /dev/null; then
+        elif tmux has-session -t "=$ts" 2> /dev/null; then
             made=1
             set -- new-window -d -t "=$CLAUDE_SESSION_TMUX:" -n "$n" \
                 -P -F '#{window_id} #{pane_id}' "$@"
@@ -919,6 +950,11 @@ tmux_start() {
                 -P -F '#{window_id} #{pane_id}' "$@"
         fi
     fi
+    for arg; do
+        shift
+        tmux_literal "$arg"
+        set -- "$@" "$literal"
+    done
 
     if [ "$mode" = print ]; then
         release_lock
@@ -967,7 +1003,6 @@ tmux_start() {
                 select-layout -t "$win" main-vertical
         fi
     else
-        # Not chained to the command, one of whose words could be a lone ;.
         tmux_do "$@"
         tmux_do set-option -p -t "$pane" -u @claude-exit
     fi
@@ -1051,7 +1086,11 @@ unbundle() {
 
 # quote ARG — ARG single-quoted for a shell.
 quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+    local q
+    # The dot keeps ARG's trailing newlines from the command substitution,
+    # which would drop them.
+    q=$(printf '%s.' "$1" | sed "s/'/'\\\\''/g")
+    printf "'%s'" "${q%.}"
 }
 
 list() {
@@ -1320,8 +1359,13 @@ fi
 
 # Only the directory itself is made private: its parents are the user's.
 if [ ! -d "$CLAUDE_CODE_TMPDIR" ]; then
-    { mkdir -p -- "${CLAUDE_CODE_TMPDIR%/*}" &&
-        mkdir -m 700 -- "$CLAUDE_CODE_TMPDIR"; } ||
+    # Its trailing slashes would make it its own parent.
+    private=$CLAUDE_CODE_TMPDIR
+    while [ "$private" != / ] && [ "${private%/}" != "$private" ]; do
+        private=${private%/}
+    done
+    { mkdir -p -- "$(dirname -- "$private")" &&
+        mkdir -m 700 -- "$private"; } ||
         err "cannot make $CLAUDE_CODE_TMPDIR"
 fi
 claim "$session" "$real"

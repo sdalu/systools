@@ -113,6 +113,12 @@ check_eq "$(sed -n 's/^tmpdir //p' "$CLAUDE_LOG")" "$root/elsewhere/cct" \
     "CLAUDE_CODE_TMPDIR set: claude gets the caller's"
 check_eq "$(find "$root/elsewhere/cct" -prune -type d -perm 700)" "$root/elsewhere/cct" \
     "CLAUDE_CODE_TMPDIR set, not there: made, private"
+export CLAUDE_CODE_TMPDIR="$root/elsewhere/slash//"
+cs Alpha
+unset CLAUDE_CODE_TMPDIR
+check_rc 0 "CLAUDE_CODE_TMPDIR ending in /, not there: exit 0"
+check_eq "$(find "$root/elsewhere/slash" -prune -type d -perm 700)" "$root/elsewhere/slash" \
+    "CLAUDE_CODE_TMPDIR ending in /, not there: made, private"
 
 cs -N Alpha
 check_rc 0 "-N: exit 0"
@@ -425,6 +431,10 @@ check_rc 0 "-n: exit 0"
 check_in "$out" "cd '$HOME/alpha' && CLAUDE_CODE_TMPDIR='$HOME/tmp' claude '--resume' 'a-new' '-n' 'Alpha'" \
     "-n: prints the command"
 check_eq "$(cat "$CLAUDE_LOG")" "" "-n: claude not run"
+nl='
+'
+cs -n Alpha "fix it$nl$nl"
+check_in "$out" "'fix it$nl$nl'" "-n: an argument's trailing newlines kept in the command"
 
 cs -l
 check_rc 0 "-l: exit 0"
@@ -623,6 +633,40 @@ cs Beta
 check_rc 0 "a lock left by a dead run: taken over"
 check_eq "$(args | sed -n 2p)" Beta "a lock left by a dead run: the session started"
 gone Beta "a lock left by a dead run: released after"
+# A lock whose run died and whose pid another process has since taken:
+# that process, a minute old, is younger than the lock by far.
+mkdir -p "$locks/Beta.lock" "$root/ps"
+printf '%s\n' "$$" > "$locks/Beta.lock/pid"
+printf '%s\n' "$(($(date +%s) - 86400))" > "$locks/Beta.lock/started"
+export PS_DIR="$root/ps"
+printf '   60\n' > "$root/ps/$$.etimes"
+cs -b Beta < /dev/null
+rm -f -- "$root/ps/$$.etimes"
+unset PS_DIR
+check_rc 0 "a lock whose pid a younger process took: taken over"
+check_not_in "$err" "already running" \
+    "a lock whose pid a younger process took: not taken for the session"
+rm -rf -- "$locks/Beta.lock"
+export CLAUDE_SLEEP=2
+bgs "$root/b1.out" Beta
+n=0
+until [ -s "$locks/Beta.lock/started" ] || [ "$n" -ge 50 ]; do
+    sleep 0.1
+    n=$((n + 1))
+done
+started=$(cat "$locks/Beta.lock/started" 2> /dev/null) || started=
+unset CLAUDE_SLEEP
+wait "$bg_pid" || true
+case $started in
+'' | *[!0-9]*) fail "a lock taken: when, noted in it" "started: $started" ;;
+*)
+    if [ $(($(date +%s) - started)) -le 60 ]; then
+        pass "a lock taken: when, noted in it"
+    else
+        fail "a lock taken: when, noted in it" "started: $started"
+    fi
+    ;;
+esac
 
 # Sessions under the roots, found by name.
 mkdir -p "$root/repos1/thermidor-planner/.git" "$root/repos1/named" \
@@ -645,6 +689,19 @@ check_in "$err" "Dup is inferred for several directories" \
 check_in "$err" "$HOME/repos2/dup" \
     "a name two directories infer: both named, a '~' root expanded"
 check_eq "$(cat "$CLAUDE_LOG")" "" "a name two directories infer: no claude"
+# Ten or eleven, a count ending in 0 or 1, are as ambiguous as two.
+for i in 0 1 2 3 4 5 6 7 8 9 10; do
+    mkdir -p "$root/many/m$i"
+    printf 'Claude session: Many\n' > "$root/many/m$i/CLAUDE.md"
+    if [ "$i" -ge 9 ]; then
+        export CLAUDE_SESSION_ROOTS="$root/many"
+        cs -n Many
+        check_rc 1 "a name $((i + 1)) directories under the roots infer: exit 1"
+        check_in "$err" "Many is inferred for several directories" \
+            "a name $((i + 1)) directories infer: said so"
+    fi
+done
+export CLAUDE_SESSION_ROOTS="$root/repos1:~/repos2"
 cs -l
 check_in "$(printf '%s\n' "$out" | grep '^ThermidorPlanner')" \
     "$root/repos1/thermidor-planner" "-l: a session under a root, never run"
@@ -883,6 +940,17 @@ tx -n -t Beta
 unset CLAUDE_SESSION_TMUX
 check_in "$out" "'new-window' '-d' '-t' '=work:'" \
     "CLAUDE_SESSION_TMUX: the tmux session the windows go in"
+printf 'my claude\n' > "$TMUX_SESSIONS"
+export CLAUDE_SESSION_TMUX='my claude'
+tx -n -t Beta
+unset CLAUDE_SESSION_TMUX
+check_in "$out" "'select-window' '-t' '@new' ';' 'select-pane'" \
+    "a tmux session named with a space: its window gone to"
+check_in "$out" "#{==:#{hook_window},@new}" \
+    "a tmux session named with a space: the view ends with that window"
+tx -n -t Beta -- 'fix the build;' ';' 'a\;'
+check_in "$out" "'fix the build\\;' '\\;' 'a\\\\;'" \
+    "-t: a word ending in ; escaped, for tmux to pass it on whole"
 rm -f -- "$TMUX_SESSIONS"
 
 registry "$$" Beta
@@ -976,7 +1044,7 @@ printf '/tmp/fake-tmux %%7 claude-v9 @2 Beta claude\n' > "$TMUX_PANES"
 tx -n -a Beta
 check_in "$out" "'new-session' '-t' 'claude' '-s' 'claude-v" \
     "-a, its pane found through a view: a view named and grouped after the group"
-check_not_in "$out" "claude-v9" \
+check_not_in "$out" "claude-v9-v" \
     "-a, its pane found through a view: not named after that view"
 printf '/tmp/fake-tmux %%7 Work @2 Beta\n' > "$TMUX_PANES"
 tx -b Beta
@@ -1145,6 +1213,16 @@ Alpha:y//1" "tmux: NAME:LOCAL a window of its own, unmarked, after its set's las
     check_rc 0 "tmux: -a, a pane moved by hand: exit 0"
     check_in "$(tail -n 1 "$TMUX_LOG")" "[select-pane] [-t] [$(cat "$locks/Beta:web.lock/pane")]" \
         "tmux: -a, a pane moved by hand: gone to where it is"
+
+    tx -d -t Beta:semi -- 'fix the build;' ';' rename-window INJECTED
+    check_rc 0 "tmux: words ending in ;: exit 0"
+    until_ok logged
+    check_eq "$(args | tail -n 4)" "fix the build;
+;
+rename-window
+INJECTED" "tmux: words ending in ;: claude gets them whole"
+    check_not_in "$(rt list-windows -a -F '#{window_name}')" INJECTED \
+        "tmux: words ending in ;: none run as a tmux command"
 
     rt kill-server 2> /dev/null
     unset TMUX_REAL TMUX_TMPDIR

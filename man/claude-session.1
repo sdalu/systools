@@ -189,7 +189,7 @@ waits for
 rather than replacing itself with it, and holds meanwhile a lock for the
 session, the directory
 .Pa name.lock
-holding its pid, which it removes once
+holding its pid and when it was taken, which it removes once
 .Ic claude
 exits.
 A session is running when a live
@@ -200,6 +200,7 @@ A registry record counts while its pid runs and, when the record says
 when it started, that process is no younger than the record, give or
 take a minute: a Claude that died without removing its record leaves a
 pid another process may take.
+A lock counts the same way, against the time it notes.
 Checking and taking the lock are one step, under a second lock, so of
 two runs of a session started at once one starts it and the other is
 refused; a lock whose holder is dead is taken over.

@@ -582,7 +582,9 @@ and its pid is soon another process's: `kill -0` alone would take a
 shell for the session.  So a record counts only when its process is no
 younger than its `startedAt`, as `ps -o etimes=` dates it, with a
 minute's slack; where ps cannot date it, the live pid is taken, as
-before.  The record is left in place: it is Claude Code's.
+before.  The record is left in place: it is Claude Code's.  A lock of
+claude-session's own, left by a run killed outright, is the same case:
+it notes when it was taken, and its pid counts by the same test.
 
 Two options say where, each answering one question, so that they
 combine rather than exclude each other: `-a` says what to do when the
