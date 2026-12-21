@@ -21,7 +21,8 @@
 #           the command's name in place.
 # The sequence goes to the terminal (/dev/tty), so a redirected stdout
 # never receives it, or to stdout when there is no terminal, or to -o.
-# Exit status: 0 success, 1 a terminal it cannot title, 2 usage error;
+# Exit status: 0 success, 1 a terminal it cannot title or an -o file it
+# cannot write, 2 usage error;
 # with -e, the command's.
 # 'local' is not POSIX, but every shell this runs under has it
 # shellcheck disable=SC3043
@@ -60,7 +61,9 @@ refuse() {
 # set_title TEXT, and the xterm title stack: save_title, restore_title
 set_title() {
     local text
-    text=$(printf '%s' "$1" | tr -d '\000-\037\177')
+    # Bytes, not characters: a byte invalid in the locale's encoding
+    # would make tr fail, and the title with it.
+    text=$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177')
     case $family in
     screen) printf '\033k%s\033\134' "$text" >&3 ;;
     xterm)  printf '\033]%s;%s\007' "$ps" "$text" >&3 ;;
@@ -134,6 +137,10 @@ fi
 # on exec ends a non-interactive shell, so /dev/tty is tried in a
 # subshell first: it exists even where there is no terminal to open.
 if [ -n "$out" ]; then
+    if ! (: >> "$out") 2> /dev/null; then
+        printf '%s: cannot write to %s\n' "$prog" "$out" >&2
+        exit 1
+    fi
     exec 3>> "$out"
 elif (: > /dev/tty) 2> /dev/null; then
     exec 3> /dev/tty
@@ -159,7 +166,7 @@ e)
     fi
     set_title "$*"
     status=0
-    "$@" || status=$?
+    "$@" 3>&- || status=$?
     exit "$status"
     ;;
 esac

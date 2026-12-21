@@ -57,6 +57,20 @@ check_rc 130 "-e interrupted: exit 130"
 # shellcheck disable=SC2016
 check_eq "$(bytes)" "$(want '\033[22;0t\033]0;%s\007\033[23;0t' 'sh -c kill -INT $PPID; sleep 1')" \
     "-e interrupted: the title is still restored"
+# A byte that is no character in the locale's encoding is not a control
+# character: it stays, and the command still runs.
+export LC_ALL=C.UTF-8
+tt -e sh -c 'printf ran' "$(printf 'caf\351')"
+unset LC_ALL
+check_rc 0 "a byte invalid in UTF-8: exit 0"
+check_eq "$out" "ran" "a byte invalid in UTF-8: the command runs"
+check_eq "$(bytes)" "$(want '\033[22;0t\033]0;%s\007\033[23;0t' "$(printf 'sh -c printf ran caf\351')")" \
+    "a byte invalid in UTF-8: kept in the title"
+tt -e sh -c 'if (true >&3) 2> /dev/null; then echo open; else echo closed; fi'
+check_eq "$out" "closed" "-e: the command does not inherit the sequences' descriptor"
+run term-title -o "$tmp/nowhere/seq" x
+check_rc 1 "-o, a file that cannot be written: exit 1, not a usage error"
+check_in "$err" "$tmp/nowhere/seq" "-o, a file that cannot be written: said so"
 
 for t in rxvt-unicode alacritty foot kitty st-256color wezterm konsole; do
     export TERM=$t

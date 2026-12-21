@@ -31,12 +31,15 @@ sets the window title of a terminal, its icon name, or both.
 The text is the arguments joined by spaces; none clears it.
 Control characters are removed from it, so a title taken from a file or
 a host name cannot slip an escape sequence to the terminal.
+They are removed byte by byte, whatever the locale: a byte that is no
+character in its encoding is kept.
 .Pp
 With
 .Fl e ,
 the title is the command line: the previous title is saved on the
 terminal's title stack, the command is run under the new one, and the
 previous one is restored when the command ends, on Ctrl-C too.
+The command does not inherit the descriptor the sequences are written to.
 The title is restored from the terminal's own stack rather than from a
 title read back, because reading a title back is a query most terminals
 refuse to answer.
@@ -147,14 +150,17 @@ The terminal's type, which decides the sequences sent, unless
 .It 0
 The title was set, saved or restored.
 .It 1
-A terminal that cannot be titled, or
+A terminal that cannot be titled,
 .Fl s
 or
 .Fl r
 under
 .Xr screen 1
 or
-.Xr tmux 1 .
+.Xr tmux 1 ,
+or an
+.Fl o
+file that cannot be written.
 .It 2
 A usage error.
 .El
