@@ -71,6 +71,51 @@ wireless_interfaces() {
     esac
 }
 
+# decode_bytes TEXT — TEXT with each \xNN escape replaced by its byte;
+# fails on a malformed escape, or one for a NUL a shell string cannot
+# hold.  The escapes become printf %b's \0ooo octal ones.
+decode_bytes() {
+    local format
+    format=$(printf '%s\n' "$1" | LC_ALL=C awk '{
+        digits = "0123456789abcdef"
+        out = ""
+        s = $0
+        while ((i = index(s, "\\")) > 0) {
+            hex = tolower(substr(s, i + 1, 3))
+            if (hex !~ /^x[0-9a-f][0-9a-f]$/)
+                exit 1
+            n = index(digits, substr(hex, 2, 1)) * 16 - 17 \
+                + index(digits, substr(hex, 3, 1))
+            if (n == 0)
+                exit 1
+            out = out substr(s, 1, i - 1) sprintf("\\0%o", n)
+            s = substr(s, i + 4)
+        }
+        print out s
+    }') || return 1
+    printf '%b\n' "$format"
+}
+
+# ssid_place SSID — the place for SSID.  FreeBSD ifconfig prints an SSID
+# it cannot show in the locale as 0x and its bytes in hex, which an SSID
+# could also be named: as written first, then decoded.
+ssid_place() {
+    local place bytes
+    place=$(place_for ssid "$1")
+    if [ "$place" = unknown ] && [ "$os" = FreeBSD ]; then
+        case $1 in
+        0x*[!0-9a-fA-F]* | 0x) ;;
+        0x*)
+            bytes=$(printf '%s\n' "${1#0x}" | sed 's/../\\x&/g')
+            if bytes=$(decode_bytes "$bytes"); then
+                place=$(place_for ssid "$bytes")
+            fi
+            ;;
+        esac
+    fi
+    printf '%s\n' "$place"
+}
+
 # associated_ssid IF — print the SSID IF is associated with; fail when it
 # is not associated, or cannot be asked
 associated_ssid() {
@@ -82,6 +127,13 @@ associated_ssid() {
             return 1
         ssid=$(printf '%s\n' "$config" |
             sed -n 's/^[[:space:]]*ssid \(.*\) channel .*/\1/p')
+        # ifconfig quotes an SSID that has a blank in it, and only then.
+        case $ssid in
+        \"*[[:space:]]*\")
+            ssid=${ssid#\"}
+            ssid=${ssid%\"}
+            ;;
+        esac
         ;;
     Linux)
         if command -v iw > /dev/null 2>&1; then
@@ -89,6 +141,8 @@ associated_ssid() {
             config=$(iw dev "$dev" link 2> /dev/null) || return 1
             ssid=$(printf '%s\n' "$config" |
                 sed -n 's/^[[:space:]]*SSID: //p')
+            # iw escapes a backslash too, so every one starts an escape.
+            ssid=$(decode_bytes "$ssid") || return 1
         elif command -v wpa_cli > /dev/null 2>&1; then
             config=$(wpa_cli -i "$dev" status 2> /dev/null) || return 1
             printf '%s\n' "$config" | grep -qx 'wpa_state=COMPLETED' ||
@@ -256,7 +310,7 @@ esac
 where=unknown
 for dev in $(wireless_interfaces); do
     if ssid=$(associated_ssid "$dev"); then
-        where=$(place_for ssid "$ssid")
+        where=$(ssid_place "$ssid")
         log "wifi: $dev associated with ssid $ssid: $where"
         break
     fi

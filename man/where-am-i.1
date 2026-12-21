@@ -35,6 +35,17 @@ else with
 .Xr wpa_cli 8 .
 An SSID is trusted only while the interface is associated: a known
 network out of range is not a place.
+It is matched as the bytes it is: the quotes
+.Xr ifconfig 8
+puts around one with a blank are dropped, and its
+.Ql 0x
+hexadecimal form and the
+.Ql \exNN
+escapes of
+.Xr iw 8
+are decoded; an SSID that reads
+.Ql 0x
+and hex digits is matched as written first.
 .Pp
 When the Wi-Fi gives no place \(em none associated, as when a dock's
 interface takes over and the Wi-Fi is turned off, or an SSID not

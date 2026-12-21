@@ -48,6 +48,19 @@ ssid rezo_zero_5G
 wai
 check_rc 1 "an SSID not configured: exit 1"
 check_eq "$out" unknown "an SSID not configured: unknown, no prefix match"
+# ifconfig quotes an SSID with a space, and prints one it cannot show
+# in the locale (a byte outside ASCII where it is not UTF-8) in hex.
+ssid '"Café Wi Fi"'
+wai
+check_eq "$out" cafe "FreeBSD, an SSID with a space: its quotes are not part of it"
+ssid 0x436166c3a9205769204669
+wai
+check_eq "$out" cafe "FreeBSD, an SSID in hex: matched once decoded"
+printf 'hex 0x4142\n' >> "$conf"
+ssid 0x4142
+wai
+check_eq "$out" hex "FreeBSD, an SSID that looks like hex: matched as written"
+sed '/^hex /d' "$conf" > "$conf.new" && mv -- "$conf.new" "$conf"
 
 sed 's/status: associated/status: no carrier/' "$data/ifconfig-wlan0.txt" \
     > "$IFCONFIG_DIR/wlan0"
@@ -156,6 +169,13 @@ printf '%s\n' 'Connected to 02:00:00:00:00:03 (on wlp2s0)' \
 wai
 check_rc 0 "Linux, iw, a known SSID: exit 0"
 check_eq "$out" work "Linux, iw: its place"
+# iw escapes a byte outside printable ASCII, and a backslash, as \xNN.
+printf '%s\n' 'Connected to 02:00:00:00:00:03 (on wlp2s0)' \
+    '	SSID: Caf\xc3\xa9 Wi Fi' '	freq: 5180' > "$IW_DIR/wlp2s0"
+wai
+check_eq "$out" cafe "Linux, iw, an SSID with escaped bytes: matched once decoded"
+printf '%s\n' 'Connected to 02:00:00:00:00:03 (on wlp2s0)' \
+    '	SSID: eduroam' '	freq: 5180' > "$IW_DIR/wlp2s0"
 check_eq "$(cat "$IW_LOG")" "dev wlp2s0 link" "Linux: only the wireless interface asked"
 rm -f -- "$IW_DIR/wlp2s0"
 wai
