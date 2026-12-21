@@ -39,11 +39,15 @@ file.
 .Pp
 .Nm
 writes shims, small scripts that run the real tool by its full path,
-into a directory it puts first on
+each into a directory of its own under
+.Ev SHIM_DIR
+that it puts first on
 .Ev PATH ,
 then replaces itself with the command, so that any build the command
 starts finds them.
-A shim is written only where it is needed:
+A shim is written and put on
+.Ev PATH
+only where it is needed:
 .Ic make
 when the
 .Ic make
@@ -55,8 +59,10 @@ tells,
 and
 .Ic gcc
 when there is none.
-A shim left by an earlier run that is no longer needed is removed, so
-it does not shadow a
+A shim is never removed, since a run still going may be using it; one
+left by an earlier run and no longer needed is not put on
+.Ev PATH ,
+so it does not shadow a
 .Ic make
 that has become usable.
 Where both are already there, as on a GNU/Linux system with
@@ -82,7 +88,11 @@ The C compiler to shim in as
 instead of
 .Ic cc .
 .It Ev SHIM_DIR
-The directory of the shims, instead of
+The directory of the shims' directories,
+.Pa make.d
+and
+.Pa gcc.d ,
+instead of
 .Pa ${XDG_CACHE_HOME:-~/.cache}/with-gnu-make/bin .
 .El
 .Sh EXIT STATUS

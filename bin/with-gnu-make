@@ -8,13 +8,15 @@
 # invoke `make` and `gcc` by those names.  On FreeBSD `make` is bmake, which
 # cannot parse a GNU makefile, and there is no `gcc` at all, so the nested
 # build fails — usually with a warning rather than an error, and the real
-# breakage surfaces later as a missing .a or .o file.  This wrapper puts a
-# shim directory first on PATH (make -> gmake, gcc -> cc) and execs the
-# given command, so any build it spawns picks up the shims.
+# breakage surfaces later as a missing .a or .o file.  This wrapper puts
+# shims first on PATH (make -> gmake, gcc -> cc) and execs the given
+# command, so any build it spawns picks up the shims.
 #
-# Shims are only created where they are needed: on a GNU/Linux userland
-# where `make` is already GNU make and `gcc` exists, the command is exec'd
-# unchanged.
+# Shims are only put on PATH where they are needed: on a GNU/Linux
+# userland where `make` is already GNU make and `gcc` exists, the command
+# is exec'd unchanged.  Each shim has a directory of its own under
+# SHIM_DIR, and none is ever removed: a run still going may be using it,
+# and one not on PATH shadows nothing.
 set -eu
 
 : "${GNU_MAKE:=gmake}"
@@ -38,7 +40,8 @@ is_gnu_make() {
     "$1" --version 2>/dev/null | head -n 1 | grep -q 'GNU Make'
 }
 
-# write_shim name target — a #!/bin/sh trampoline execing an absolute path.
+# write_shim name target — a #!/bin/sh trampoline execing an absolute
+# path, as $SHIM_DIR/name.d/name, a directory that holds only it.
 # shellcheck disable=SC3043  # `local` is supported by every shell we target
 write_shim() {
     local name target tmp
@@ -48,11 +51,13 @@ write_shim() {
         *\'*) err "refusing to shim a path containing a quote: $target" ;;
         "$SHIM_DIR"/*) err "shim target is itself a shim: $target" ;;
     esac
-    tmp=$(mktemp -- "$SHIM_DIR/.$name.XXXXXX")
+    mkdir -p -- "$SHIM_DIR/$name.d"
+    tmp=$(mktemp -- "$SHIM_DIR/$name.d/.$name.XXXXXX")
     printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$target" > "$tmp"
     chmod 755 "$tmp"
     # mv is atomic: a concurrent run never sees a half-written shim.
-    mv -f -- "$tmp" "$SHIM_DIR/$name"
+    mv -f -- "$tmp" "$SHIM_DIR/$name.d/$name"
+    PATH=$SHIM_DIR/$name.d:$PATH
 }
 
 [ $# -gt 0 ] || { usage >&2; exit 2; }
@@ -74,8 +79,6 @@ if [ "$need_make" = no ] && [ "$need_gcc" = no ]; then
     exec "$@"
 fi
 
-mkdir -p -- "$SHIM_DIR"
-
 if [ "$need_make" = yes ]; then
     gmake_path=$(command -v -- "$GNU_MAKE" 2>/dev/null) || gmake_path=
     [ -n "$gmake_path" ] ||
@@ -83,19 +86,13 @@ if [ "$need_make" = yes ]; then
     is_gnu_make "$gmake_path" ||
         err "'$gmake_path' is not GNU make"
     write_shim make "$gmake_path"
-else
-    # A shim left by an earlier run would shadow a now-usable make.
-    rm -f -- "$SHIM_DIR/make"
 fi
 
 if [ "$need_gcc" = yes ]; then
     cc_path=$(command -v -- "$SHIM_CC" 2>/dev/null) || cc_path=
     [ -n "$cc_path" ] || err "no C compiler found as '$SHIM_CC'"
     write_shim gcc "$cc_path"
-else
-    rm -f -- "$SHIM_DIR/gcc"
 fi
 
-PATH=$SHIM_DIR:$PATH
 export PATH
 exec "$@"

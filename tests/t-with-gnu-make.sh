@@ -1,6 +1,6 @@
 #!/bin/sh
-# with-gnu-make: the make shim, its removal once make is GNU, and the
-# refusals.  The gcc half depends on whether the host has a gcc, so it
+# with-gnu-make: the make shim, kept off PATH once make is GNU and never
+# removed from under a run still going, and the refusals.  The gcc half depends on whether the host has a gcc, so it
 # is not pinned here.
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "$0")/lib.sh"
@@ -21,16 +21,39 @@ PATH=$tmp/bsd:$base
 run with-gnu-make sh -c 'make --version'
 check_rc 0 "make is not GNU: runs the command"
 check_eq "$out" "GNU Make 4.4.1" "make is not GNU: the command's make is gmake"
-check_eq "$(sed -n 2p "$SHIM_DIR/make")" "exec '$tmp/gnu/gmake' \"\$@\"" \
+check_eq "$(sed -n 2p "$SHIM_DIR/make.d/make")" "exec '$tmp/gnu/gmake' \"\$@\"" \
     "make is not GNU: the shim execs gmake by absolute path"
 
 # A shim left by an earlier run must not shadow a make that is now GNU,
-# whether or not the gcc half still puts the shim directory on PATH.
-printf '#!/bin/sh\necho STALE\n' > "$SHIM_DIR/make"
+# whether or not the gcc half puts a shim of its own on PATH.
+printf '#!/bin/sh\necho STALE\n' > "$SHIM_DIR/make.d/make"
 PATH=$tmp/gnu:$base
 run with-gnu-make sh -c 'make --version'
 check_rc 0 "make is GNU: runs the command"
 check_eq "$out" "GNU Make 4.4.1" "make is GNU: an earlier make shim does not shadow it"
+
+# A run whose make is GNU, started while a run whose make is not is still
+# going, leaves that run's make shim alone.  Only a host without gcc
+# makes the second run reach the shims at all.
+PATH=$tmp/bsd:$base
+# shellcheck disable=SC2016,SC2086  # $1 is the inner shell's; SH may carry options
+$SH "$top/bin/with-gnu-make" sh -c ': > "$1/started"
+    until [ -e "$1/go" ]; do sleep 0.1; done
+    make --version' sh "$tmp" > "$tmp/first.out" 2>&1 &
+first=$!
+n=0
+until [ -e "$tmp/started" ] || [ "$n" -ge 100 ]; do
+    sleep 0.1
+    n=$((n + 1))
+done
+PATH=$tmp/gnu:$base
+run with-gnu-make true
+: > "$tmp/go"
+first_rc=0
+wait "$first" || first_rc=$?
+check_eq "$first_rc $(cat "$tmp/first.out")" "0 GNU Make 4.4.1" \
+    "two runs at once: the second leaves the first's make shim in place"
+PATH=$base
 
 PATH=$tmp/bsd:$base
 export GNU_MAKE="$tmp/none"
