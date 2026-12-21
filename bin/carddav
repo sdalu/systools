@@ -77,9 +77,14 @@ module CardDAV
                 wanted.include?(".") ? name.upcase == wanted : base == wanted
             end
 
-            # Every parameter of wanted (";TYPE=home") is among ours.
+            # Every parameter of wanted (";TYPE=home") is among ours, a
+            # value matching inside a comma list (";TYPE=work,pref").
             def params?(wanted)
-                have = params.upcase.split(";")
+                have = params.upcase.split(";").flat_map do |param|
+                    key, list = param.split("=", 2)
+                    values = list.to_s.delete('"').split(",")
+                    [param, *values.map { "#{key}=#{it}" }]
+                end
                 wanted.upcase.split(";").reject(&:empty?)
                       .all? { have.include?(it) }
             end
@@ -98,6 +103,16 @@ module CardDAV
             text.gsub(/\r?\n[ \t]/, "").scan(
                 /^BEGIN:VCARD\r?$.*?^END:VCARD\r?$/mi
             ).map { new(it) }
+        end
+
+        # The one vCard of an edited file, checked: BEGIN:VCARD and
+        # END:VCARD around it, an FN and a UID.
+        def self.parse(text)
+            card = new(text)
+            raise Error, "not one vCard (BEGIN:VCARD ... END:VCARD)" unless
+                parse_all(text).size == 1
+            %w[FN UID].each { raise Error, "no #{it} line" if card[it].nil? }
+            card
         end
 
         attr_reader :lines
@@ -324,27 +339,52 @@ module CardDAV
                &.delete_prefix("path=")
         end
 
-        # The first entry for host in ~/.authinfo, then ~/.netrc (same
-        # syntax; # comments and backslash-continued lines are skipped).
+        # The first machine entry for host in ~/.authinfo, then ~/.netrc
+        # (same syntax; # comments and backslash-continued lines are
+        # skipped); else, as netrc(5) has it, the first default entry.
         def netrc(host)
-            %w[.authinfo .netrc].each do |name|
+            entries = %w[.authinfo .netrc].flat_map do |name|
                 file = File.join(Dir.home, name)
-                next unless File.readable?(file)
-
-                entry = netrc_entries(File.binread(file))
-                        .find { it["machine"] == host }
-                return entry if entry
+                File.readable?(file) ? netrc_entries(File.binread(file)) : []
             end
-            {}
+            entries.find { it["machine"] == host } ||
+                entries.find { it["default"] } || {}
         end
 
+        # Every entry, in order: { "machine" => host, "login" => ... },
+        # the default one with "default" => true.  A macdef's body, the
+        # lines up to the next blank one, is skipped.
         def netrc_entries(text)
-            words = text.gsub(/\\\r?\n/, "").lines
-                        .reject { it.lstrip.start_with?("#") }
-                        .join.split
-            words.slice_before("machine").filter_map do
-                it.each_slice(2).to_h if it.first == "machine"
+            entries = []
+            key = nil
+            macro = false
+            text.gsub(/\\\r?\n/, "").each_line do |line|
+                if macro
+                    macro = !line.strip.empty?
+                elsif !line.lstrip.start_with?("#")
+                    key, macro = netrc_words(line.split, entries, key)
+                end
             end
+            entries
+        end
+
+        # Adds a line's words to entries; returns the keyword still
+        # waiting for its value, and whether a macdef's body follows.
+        def netrc_words(words, entries, key)
+            macro = false
+            words.each do |word|
+                if key
+                    macro ||= key == "macdef"
+                    entries.last&.store(key, word) unless key == "macdef"
+                    key = nil
+                elsif word == "default"
+                    entries << { "default" => true }
+                else
+                    entries << {} if word == "machine"
+                    key = word
+                end
+            end
+            [key, macro]
         end
     end
 end
@@ -531,20 +571,34 @@ def resolve(dav, key)
         hit.map { |_, _, c| "  #{c.uid}  #{c.fn}" }.join("\n")
 end
 
+# -d first, so that "remove, then set" holds, then every option that
+# sets a property.  False, with the card left as it was, when the
+# options changed nothing and some -d matched nothing.
 def apply_options(card)
+    before = card.to_s
+    missed = delete_lines(card)
     if (fn = $opts[:fn])
         card.set("FN:#{escape(fn)}")
     end
     card.set("ORG:#{escape($opts[:org])}") if $opts[:org]
     card.add("EMAIL;TYPE=home:#{$opts[:email]}") if $opts[:email]
     card.add("TEL;TYPE=cell:#{$opts[:tel]}")     if $opts[:tel]
-    $opts[:delete].each do
-        warn "#{$op.program_name}: -d #{it} matched nothing" if
-            card.delete(it).zero?
-    end
     $opts[:set].each    { card.set(it)    }
     $opts[:add].each    { card.add(it)    }
+    return false if missed && card.to_s == before
+
     card.touch
+    true
+end
+
+# Applies every -d; true when one of them matched nothing.
+def delete_lines(card)
+    $opts[:delete].map do
+        next false if card.delete(it).positive?
+
+        warn "#{$op.program_name}: -d #{it} matched nothing"
+        true
+    end.any?
 end
 
 def escape(text) = text.gsub(/([,;\\])/, '\\\\\1').gsub("\n", '\n')
@@ -630,7 +684,8 @@ def cmd_set(dav, key)
     href = resolve(dav, key)[0]
     card, etag = dav.get(href)
     keep(card)
-    apply_options(card)
+    return warn("#{$op.program_name}: unchanged") unless apply_options(card)
+
     store(dav, href, card, etag)
 end
 
@@ -660,7 +715,7 @@ def edit_loop(dav, href, card, etag, path)
 end
 
 def save_edit(dav, href, card, etag, path)
-    edited = CardDAV::VCard.new(File.read(path, encoding: "UTF-8"))
+    edited = CardDAV::VCard.parse(File.read(path, encoding: "UTF-8"))
     if edited.to_s == card.to_s
         warn "#{$op.program_name}: unchanged"
     else
@@ -695,10 +750,15 @@ def import_cards(files)
 end
 
 def read_utf8(file)
-    return File.read(file, encoding: "UTF-8") unless file == "-"
-
-    $stdin.set_encoding("UTF-8")
-    $stdin.read
+    if file == "-"
+        $stdin.set_encoding("UTF-8")
+        text = $stdin.read
+    else
+        text = File.read(file, encoding: "UTF-8")
+    end
+    text.valid_encoding? or
+        raise CardDAV::Error, "#{file == "-" ? "stdin" : file}: not UTF-8"
+    text
 end
 
 def cmd_delete(dav, key)

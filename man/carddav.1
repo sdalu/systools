@@ -54,8 +54,18 @@ The contact changed by the options.
 The contact opened in
 .Ev EDITOR ,
 and stored when the file was changed.
-A file that does not parse is offered back to the editor, when there is
-a terminal to ask on.
+A file that does not parse, or is not one vCard
+.Po
+.Ql BEGIN:VCARD
+to
+.Ql END:VCARD
+.Pc
+with an
+.Ql FN
+and a
+.Ql UID ,
+is not stored but offered back to the editor, when there is a
+terminal to ask on.
 .It Cm import Ar file ...
 The vCards of the files, or of stdin for
 .Ql - :
@@ -64,6 +74,7 @@ created, and a card with no UID is given one.
 When several files hold the same UID, the last one wins, so a
 .Fl B
 directory restores to its newest copies.
+A file not in UTF-8 is refused, and nothing is imported.
 .It Cm delete Ar contact
 The contact deleted.
 .It Cm backup Op Ar file
@@ -145,6 +156,15 @@ terminal.
 In those files, lines starting with
 .Ql #
 are skipped, and a trailing backslash joins a line to the next.
+As in
+.Xr netrc 5 ,
+the
+.Ql default
+entry serves a host that no
+.Ql machine
+entry names, in either file, and the body of a
+.Ql macdef ,
+up to the next blank line, is skipped.
 .Sh OPTIONS
 .Bl -tag -width Ds
 .It Fl A , Fl -all
@@ -181,7 +201,12 @@ in the form
 removes the work emails,
 .Ql item1.EMAIL
 only that group's; repeatable.
-One matching nothing is warned about.
+A parameter matches inside a comma list too:
+.Ql EMAIL;TYPE=work
+removes
+.Ql EMAIL;TYPE=work,pref .
+One matching nothing is warned about, and when no other option changed
+the card, nothing is stored.
 .It Fl -debug
 Print the HTTP exchange on stderr.
 .It Fl e Ar email , Fl -email Ns = Ns Ar email
@@ -209,12 +234,18 @@ The password
 .Pq Sx Credentials .
 .It Fl s Ar line , Fl -set Ns = Ns Ar line
 Replace every content line of that name by this one; repeatable.
-.Fl d ,
+.Fl d
+is applied first, so that a property removed and set again keeps its
+new value, then
+.Fl -fn ,
+.Fl o ,
+.Fl e
+and
+.Fl t ,
 then
 .Fl s ,
 then
-.Fl a
-are applied.
+.Fl a .
 .It Fl t Ar tel , Fl -tel Ns = Ns Ar tel
 Add a mobile telephone number.
 .It Fl U Ar url , Fl -url Ns = Ns Ar url
@@ -263,7 +294,8 @@ A failure: the server or the network failed or refused, no contact or
 several matched, the card changed on the server meanwhile, the
 directory of
 .Cm backup Fl A
-is not one, or there is no user or password.
+is not one, a file to import is not in UTF-8, or there is no user or
+password.
 .It 2
 A usage error: an unknown option or command, a missing argument, a
 regex or URL that does not parse, or

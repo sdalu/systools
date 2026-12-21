@@ -173,6 +173,67 @@ check_rc 2 "backup -A -: exit 2"
 dav -A backup "$tmp/nowhere"
 check_rc 1 "backup -A, not a directory: exit 1"
 
+# --- the options' order, -d's matching, edit's checks, import's encoding ---
+
+card "$books/Default/hedy.vcf" UID:hedy-1 'FN:Hedy Lamarr' \
+    'N:Lamarr;Hedy;;;' 'EMAIL;TYPE=home:hedy@old.example' \
+    'EMAIL;TYPE=work,pref:hedy@work.example'
+dav set hedy-1 -d EMAIL -e hedy@new.example
+check_in "$(cat "$books/Default/hedy.vcf")" "hedy@new.example" \
+    "set -d EMAIL -e: -d first, so the new email stays"
+check_not_in "$(cat "$books/Default/hedy.vcf")" "hedy@old.example" \
+    "set -d EMAIL -e: the old emails gone"
+
+card "$books/Default/hedy.vcf" UID:hedy-1 'FN:Hedy Lamarr' \
+    'N:Lamarr;Hedy;;;' 'EMAIL;TYPE=home:hedy@old.example' \
+    'EMAIL;TYPE=work,pref:hedy@work.example'
+dav set hedy-1 -d 'EMAIL;TYPE=work'
+check_not_in "$(cat "$books/Default/hedy.vcf")" "hedy@work.example" \
+    "set -d PROP;PARAM: matches a value inside a comma list"
+check_in "$(cat "$books/Default/hedy.vcf")" "hedy@old.example" \
+    "set -d PROP;PARAM: the other line kept"
+saved=$(cat "$books/Default/hedy.vcf")
+dav set hedy-1 -d 'EMAIL;TYPE=fax'
+check_in "$err" "matched nothing" "set -d matching nothing: said so"
+check_not_in "$(verbs)" "PUT" "set -d matching nothing, alone: nothing stored"
+check_eq "$(cat "$books/Default/hedy.vcf")" "$saved" \
+    "set -d matching nothing, alone: the card unchanged"
+
+# A file edit refuses is offered back to the editor when a terminal can
+# be asked; without one, the edits are kept and the tool fails.
+if (: < /dev/tty) 2> /dev/null; then
+    pass "skipped: edit's refusals, since a terminal would be asked"
+else
+    cat > "$tmp/ed-empty" <<'EOF'
+#!/bin/sh
+: > "$1"
+EOF
+    cat > "$tmp/ed-nofn" <<'EOF'
+#!/bin/sh
+grep -v '^FN:' "$1" > "$1.new"; mv -f -- "$1.new" "$1"
+EOF
+    cat > "$tmp/ed-nouid" <<'EOF'
+#!/bin/sh
+grep -v '^UID:' "$1" > "$1.new"; mv -f -- "$1.new" "$1"
+EOF
+    for ed in empty nofn nouid; do
+        EDITOR="sh $tmp/ed-$ed" dav edit hedy-1
+        check_rc 1 "edit, the file left $ed: exit 1"
+        check_in "$err" "your edits are kept in" "edit, $ed: the copy named"
+        check_not_in "$(verbs)" "PUT" "edit, $ed: nothing stored"
+        check_eq "$(cat "$books/Default/hedy.vcf")" "$saved" \
+            "edit, $ed: the card unchanged"
+    done
+fi
+
+printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:l-1\r\nFN:Ren\351\r\nEND:VCARD\r\n' \
+    > "$tmp/latin1.vcf"
+dav import "$tmp/latin1.vcf"
+check_rc 1 "import, a file not in UTF-8: exit 1"
+check_in "$err" "$tmp/latin1.vcf: not UTF-8" \
+    "import, a file not in UTF-8: the file named"
+check_not_in "$(verbs)" "PUT" "import, a file not in UTF-8: nothing stored"
+
 # --- credentials -----------------------------------------------------------
 
 printf 'machine 127.0.0.1 login netrc@example.org password fromfile\n' \
@@ -204,6 +265,27 @@ run carddav books < /dev/null
 check_rc 1 "no -U and no user: exit 1"
 check_in "$err" "no user given (--user, CARDDAV_USER or EMAIL), and no --url" \
     "no -U and no user: said so, before looking up any server"
+rm -f -- "$HOME/.netrc"
+
+# netrc(5): the default entry serves a host no machine entry names, and
+# a macdef's body runs to the next blank line.
+printf 'machine mail.example.org login a@example.org password x\n%s\n' \
+    'default login anonymous password me@' > "$HOME/.netrc"
+run carddav -u "$user" -p secret -U "$url" books
+check_rc 0 "a netrc default entry, -u and -p given: succeeds"
+printf 'default login dflt@example.org password fromdefault\n' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run carddav -U "$url" books
+check_in "$(cat "$dav_log")" "user=dflt@example.org" \
+    "a netrc default entry: the fallback for a host no entry names"
+printf 'macdef init\nmachine 127.0.0.1 login macro@example.org\n\n%s\n' \
+    'machine 127.0.0.1 login netrc@example.org password fromfile' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run carddav -U "$url" books
+check_in "$(cat "$dav_log")" "user=netrc@example.org" \
+    "a netrc macdef: its body skipped, up to the blank line"
 rm -f -- "$HOME/.netrc"
 
 # $EMAIL: after CARDDAV_USER and the entry's login, before nothing else.
