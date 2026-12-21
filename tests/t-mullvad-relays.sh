@@ -249,6 +249,17 @@ relays -f status_messages
 check_eq "$out" "one, two t1 | three t2" \
     "a list of objects: values joined, objects by a bar"
 
+# Escaped quotes in odd and even counts, and an escaped backslash right
+# before a closing quote: each string still ends where it does.
+cached '[{"hostname":"zz-tst-wg-001","city_name":"A \"B","active":true,
+"provider":"C \"D\" E","owned":true},
+{"hostname":"zz-tst-wg-002","city_name":"F\\","active":true,
+"provider":"G \"H","owned":false}]'
+relays -f hostname,city_name,provider,owned
+check_eq "$out" 'zz-tst-wg-001	A "B	C "D" E	true
+zz-tst-wg-002	F\	G "H	false' \
+    "escaped quotes, odd or even in number: every string ends in place"
+
 # --- fetch(1) where there is no curl -----------------------------------
 
 # A PATH of its own: the stand-ins but those named, and the shell and
