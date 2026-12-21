@@ -37,6 +37,52 @@ run screen-mirror -n -k
 check_eq "$out" "xrandr --output DP-1 --mode 2560x1440 --pos 0x0 --scale 1x1 --primary --output eDP-1 --mode 1920x1200 --scale-from 2560x1440 --same-as DP-1" \
     "-k: the source keeps its mode, the target is scaled from it"
 
+# Rotated, eDP-1 covers 1200x1920, a geometry it lists no mode for.
+probe "$(printf '%s\n' "$docked" | sed \
+    's/^eDP-1 connected 1920x1200+0+1440 (/eDP-1 connected 1200x1920+0+1440 left (/')"
+run screen-mirror -n -k -s eDP-1
+check_eq "$out" "xrandr --output eDP-1 --mode 1920x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1200x1920 --same-as eDP-1" \
+    "-k, a rotated source: its mode, the targets scaled from the area it covers"
+run screen-mirror -n -k -m 1600x1200 -s eDP-1
+check_in "$out" "--mode 1600x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1200x1600 " \
+    "-k -m, a rotated source: the forced mode, its area turned too"
+run screen-mirror -l
+check_in "$out" "eDP-1      1920x1200  1920x1200 " \
+    "-l, a rotated source: CURRENT is its mode, not the area it covers"
+
+# Rotated, and at a mode that is not its preferred one.
+probe "$(printf '%s\n' "$docked" | sed \
+    -e 's/^eDP-1 connected 1920x1200+0+1440 (/eDP-1 connected 1080x1920+0+0 left (/' \
+    -e 's/^\(   1920x1200     60.00\)\*+/\1 +/' \
+    -e 's/^\(   1920x1080     60.01\) /\1*/')"
+run screen-mirror -n -k -s eDP-1
+check_in "$out" "--output eDP-1 --mode 1920x1080 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1080x1920 " \
+    "-k, rotated at a mode not preferred: that mode, not the preferred one"
+
+# Scaled by an earlier -k: the area it covers is no mode it lists.
+probe "$(printf '%s\n' "$docked" | sed \
+    's/^eDP-1 connected 1920x1200+0+1440 (/eDP-1 connected 2560x1440+0+0 (/')"
+run screen-mirror -n -k -s eDP-1
+check_in "$out" "--output eDP-1 --mode 1920x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1920x1200 " \
+    "-k, a scaled source: its mode, not the area it covers"
+
+# Off: no area, no mode marked; its preferred mode.
+probe "$(printf '%s\n' "$docked" | sed \
+    -e 's/^eDP-1 connected 1920x1200+0+1440 (/eDP-1 connected (/' \
+    -e 's/^\(   1920x1200     60.00\)\*+/\1 +/')"
+run screen-mirror -n -k -s eDP-1
+check_rc 0 "-k, a source that is off: succeeds"
+check_in "$out" "--output eDP-1 --mode 1920x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1920x1200 " \
+    "-k, a source that is off: its preferred mode"
+
+# On, but no listed mode marked as driven.
+probe "$(printf '%s\n' "$docked" | sed \
+    's/^\(   1920x1200     60.00\)\*+/\1 +/')"
+run screen-mirror -n -k -s eDP-1
+check_rc 1 "-k, a source on at a mode it does not list: exit 1"
+check_in "$err" "eDP-1: drives a mode it does not list, name one with -m" \
+    "-k, a source on at a mode it does not list: said so, no fallback"
+
 run screen-mirror -n -s eDP-1
 check_in "$out" "--output eDP-1 --mode 1920x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 1920x1200" \
     "-s: the named output is the source"

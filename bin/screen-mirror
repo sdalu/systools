@@ -98,17 +98,44 @@ modes_of() {
     ' "$probe"
 }
 
-# The mode an output is driving right now; empty when it is off.
+# The listed mode an output is driving right now, the one xrandr marks
+# with *; empty when it is off or drives a mode it does not list.  Not
+# the area it covers, which rotation and scaling make no mode at all.
 current_mode() {
+    awk -v want="$1" '
+        /^[^ \t]/                             { out = $1; next }
+        out != want || $1 !~ /^[0-9]+x[0-9]+$/ { next }
+        {
+            for (i = 2; i <= NF; i++)
+                if ($i ~ /\*/) { print $1; exit }
+        }
+    ' "$probe"
+}
+
+# Whether an output is on: its line gives the area it covers, WxH+X+Y.
+is_on() {
     awk -v want="$1" '
         $1 == want {
             for (i = 2; i <= NF; i++)
-                if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/) {
-                    sub(/\+.*/, "", $i)
-                    print $i
-                    exit
-                }
+                if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/) { on = 1; exit }
         }
+        END { exit !on }
+    ' "$probe"
+}
+
+# Whether an output is turned a quarter: left or right between the area
+# it covers and the "(" of the rotations it could take.
+is_turned() {
+    awk -v want="$1" '
+        $1 == want {
+            for (i = 2; i <= NF && $i !~ /^\(/; i++)
+                if (area && ($i == "left" || $i == "right")) {
+                    turned = 1
+                    exit
+                } else if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/)
+                    area = 1
+        }
+        END { exit !turned }
     ' "$probe"
 }
 
@@ -158,7 +185,7 @@ list_outputs() {
 
 main() {
     local source='' mode='' keep=0 list=0 undo=0
-    local out all targets best tmode
+    local out all targets best tmode area
 
     while getopts nvkm:s:lxh opt; do
         case $opt in
@@ -262,19 +289,32 @@ $targets" | largest_mode)
     fi
 
     if [ "$keep" -ne 0 ]; then
-        # The source keeps its mode; each target is driven at its own best
-        # mode with the source's area scaled onto it.
-        [ -n "$mode" ] || mode=$(current_mode "$source")
-        [ -n "$mode" ] || mode=$(preferred_mode "$source")
+        # The source keeps its mode and its rotation; each target is driven
+        # at its own best mode with the source's area scaled onto it.  The
+        # area is the mode, turned with the source: the one its line gives
+        # is the scaled one after an earlier -k, which --scale 1x1 undoes.
+        if [ -z "$mode" ]; then
+            if is_on "$source"; then
+                mode=$(current_mode "$source")
+                [ -n "$mode" ] || die \
+                    "$source: drives a mode it does not list, name one with -m"
+            else
+                mode=$(preferred_mode "$source")
+            fi
+        fi
         [ -n "$mode" ] || die "$source: no usable mode"
-        log "mode: $mode on $source, targets scaled from it"
+        area=$mode
+        if is_turned "$source"; then
+            area=${mode#*x}x${mode%x*}
+        fi
+        log "mode: $mode on $source, targets scaled from $area"
         set -- --output "$source" --mode "$mode" --pos 0x0 --scale 1x1 --primary
         while IFS= read -r out; do
             [ -n "$out" ] || continue
             tmode=$(preferred_mode "$out")
             [ -n "$tmode" ] || die "$out: no usable mode"
             set -- "$@" --output "$out" --mode "$tmode" \
-                   --scale-from "$mode" --same-as "$source"
+                   --scale-from "$area" --same-as "$source"
         done <<TARGETS
 $targets
 TARGETS
