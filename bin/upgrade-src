@@ -44,14 +44,14 @@
 #   ┌───────────────┐  etcupdate -p (+ resolve -p, stops if left
 #   │ installworld  │  unresolved); make installworld; etcupdate -B
 #   │     [ask]     │  (+ resolve); [ask] delete-old; warned against
-#   └───────┬───────┘  if the kernel was skipped; -E starts at -B
-#           ▼
+#   └───────┬───────┘  if the kernel was skipped, or a new major's is
+#           ▼          not booted; -E starts at -B
 #   ┌───────────────┐  only after installworld (loader.efi belongs
 #   │  EFI loader   │  to world); sha256-verified overwrite, then
 #   │     [ask]     │  secondary boot partitions (below)
 #   └───────┬───────┘
 #           ▼
-#   reboot, verify, make delete-old-libs
+#   reboot, verify, make delete-old-libs (the kernel alone: again with -N)
 #
 # The boot FAT partition is mounted -- kldload'ing msdosfs if needed
 # -- BEFORE installkernel, while the modules on disk still match the
@@ -370,16 +370,18 @@ done
 [ "$CHECKPOINT" = yes ] && { [ "$BUILD_ONLY" = yes ] \
     || [ "$RESUME_ETC" = yes ] || [ "$KEEP" = yes ]; } && usage
 # -B's name reaches bectl, a FAT file name and a firmware label (no
-# space: efibootmgr's listing splits on it)
-case "$BE_NAME" in -*|*[!A-Za-z0-9._-]*) usage ;; esac
+# space: efibootmgr's listing splits on it); . and .. name directories
+case "$BE_NAME" in -*|.|..|*[!A-Za-z0-9._-]*) usage ;; esac
 # -e is a file below the boot partition: an absolute path or a ..
 # would write outside it, and a . or a trailing / names a directory
 case "$OPT_LOADER" in
 /*|.|..|../*|*/.|*/..|*/../*|*/) usage ;;
 esac
 case "$NJOBS" in
-''|*[!0-9]*|0) usage ;;
+''|*[!0-9]*) usage ;;
 esac
+# any number of zeros is no job at all
+case "$NJOBS" in *[!0]*) ;; *) usage ;; esac
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
 log()  { echo >&2; echo "=== [$(date '+%H:%M:%S')] $*" >&2; title_step "$*"; }
@@ -529,16 +531,34 @@ if [ -n "$REMOTE" ]; then
 fi
 
 # The build checks the tree's untracked files for changes: a log
-# growing there would fail a finished build.  Checked on the path as
-# given here, before su asks anything, and again once its directory
-# exists, through symlinks.
-in_srcdir() { case "$1/" in "$SRCDIR"/*) return 0 ;; esac; return 1; }
-case "$OPT_LOG" in
-'') ;;
-/*) in_srcdir "$OPT_LOG" && die "-l: the log cannot be inside $SRCDIR" ;;
-*)  in_srcdir "$PWD/$OPT_LOG" \
-        && die "-l: the log cannot be inside $SRCDIR" ;;
-esac
+# growing there would fail a finished build.  Checked on where the
+# path leads, before su asks anything, and again once its directory
+# exists: a .. after a directory still to make is only known then.
+# $1 as it will name a file once its directory is made, from the cwd
+# when relative: its longest existing leading part through realpath
+# (.., symlinks), the rest as is
+resolve_path() {
+	local _head _tail
+	case "$1" in
+	/*) _head=$1 ;;
+	*)  _head=$PWD/$1 ;;
+	esac
+	_tail=
+	until [ -e "$_head" ]; do
+		_tail=/${_head##*/}$_tail
+		_head=$(dirname -- "$_head")
+	done
+	printf '%s%s\n' "$(realpath -- "$_head")" "$_tail"
+}
+# Whether the log $1 lands in the source tree, both through symlinks
+log_in_srcdir() {
+	local _src
+	_src=$(resolve_path "$SRCDIR")
+	case "$(resolve_path "$1")/" in "$_src"/*) return 0 ;; esac
+	return 1
+}
+[ -n "$OPT_LOG" ] && log_in_srcdir "$OPT_LOG" \
+    && die "-l: the log cannot be inside $SRCDIR"
 
 # Not root: restart through su(1), which asks for root's password.
 # su hands its command to root's shell, which may be csh, where a !
@@ -582,8 +602,8 @@ if [ -z "${UPGRADE_SRC_LOG:-}" ]; then
 	fi
 	mkdir -p "$(dirname "$UPGRADE_SRC_LOG")" \
 	    || die "cannot create $(dirname "$UPGRADE_SRC_LOG")"
-	in_srcdir "$(realpath "$(dirname "$UPGRADE_SRC_LOG")")" \
-	    && die "-l: the log cannot be inside $SRCDIR (through a symlink)"
+	log_in_srcdir "$UPGRADE_SRC_LOG" \
+	    && die "-l: the log cannot be inside $SRCDIR"
 	export UPGRADE_SRC_LOG
 	UPGRADE_SRC_SELF=$0
 	export UPGRADE_SRC_SELF
@@ -1462,6 +1482,29 @@ take_checkpoint() {
 	pool_checkpoint_line "$CP_POOL"
 }
 
+# What is left to do after an install.  delete-old-libs waits for the
+# world: the old one still links against the libraries it removes.
+next_steps() {
+	if [ "$WORLD_INSTALLED" = no ]; then
+		cat <<-EOF
+		Next steps:
+		  1. reboot
+		  2. verify with: uname -a ; check services
+		  3. install the world, the new kernel running:
+		       $(install_cmd)
+		EOF
+		return 0
+	fi
+	cat <<-EOF
+	Next steps:
+	  1. reboot
+	  2. verify with: uname -a ; check services
+	  3. after things look good:
+	       cd $SRCDIR && ${MAKE_ENV}make delete-old-libs
+	     (may require rebuilding/reinstalling old 3rd-party packages first)
+	EOF
+}
+
 # What a -C run says at its end
 checkpoint_epilogue() {
 	[ "$CP_TAKEN" = yes ] || return 0
@@ -2010,6 +2053,13 @@ same_state() {
 # cannot see local changes nor -s/-m: a warning and a question.  So
 # is a tree here without git: its configuration lines still must
 # match.
+# The commit a kernel was built from, the 12 hex digits newvers.sh puts
+# in vers.c's VERSTR, followed by -dirty, a colon, or under a
+# reproducible build a space; nothing when none is there
+built_commit() {
+	sed -n '/VERSTR/s/.*-\([0-9a-f]\{12\}\)[-: ].*/\1/p' "$1" 2>/dev/null
+}
+
 check_build_source() {
 	local _built _head _recorded
 	if [ -f "$STAMP" ]; then
@@ -2037,8 +2087,7 @@ check_build_source() {
 	fi
 	echo "WARNING: no $STAMP: the build was not made by this script," >&2
 	echo "         so local changes and -s/-m cannot be checked." >&2
-	_built=$(sed -n '/VERSTR/s/.*-\([0-9a-f]\{12\}\)[-:].*/\1/p' \
-	         "$OBJTOP/sys/$KCONF/vers.c" 2>/dev/null)
+	_built=$(built_commit "$OBJTOP/sys/$KCONF/vers.c")
 	_head=$(srcgit rev-parse --short=12 HEAD 2>/dev/null)
 	if [ -z "$_built" ] || [ -z "$_head" ]; then
 		echo "         Nor can the commit: none recorded or none here." >&2
@@ -2189,6 +2238,25 @@ new_major() {
 	case "$_new" in ''|*[!0-9]*) return 1 ;; esac
 	case "$_run" in ''|*[!0-9]*) return 1 ;; esac
 	[ "$_new" -gt "$_run" ]
+}
+
+# Whether the world may go on the kernel there: asks again when the new
+# kernel is not installed, or is a new major's not booted yet, whether
+# this run or an earlier one installed it
+world_kernel_ok() {
+	if [ "$KERNEL_INSTALLED" = no ] && [ -z "$KERNEL_STATE" ]; then
+		echo "WARNING: the new kernel was NOT installed; a world" >&2
+		echo "         newer than the running kernel may not work" >&2
+		echo "         (UPDATING: always install the kernel first)." >&2
+		ask "Install world anyway?" || return 1
+	elif { [ "$KERNEL_INSTALLED" = yes ] \
+	       || [ "$KERNEL_STATE" = installed ]; } && new_major; then
+		echo "WARNING: the new kernel of a new major release is" >&2
+		echo "         installed but not booted: UPDATING says to" >&2
+		echo "         boot it before installing world." >&2
+		ask "Install world anyway?" || return 1
+	fi
+	return 0
 }
 
 # ------------------------------------------------- into a new boot environment
@@ -2377,17 +2445,7 @@ if [ "$RESUME_ETC" = no ]; then
 	log "World installation"
 	if ask "Install world (with etcupdate)?"; then
 		DO_WORLD=yes
-		if [ "$KERNEL_INSTALLED" = no ] && [ -z "$KERNEL_STATE" ]; then
-			echo "WARNING: the new kernel was NOT installed; a world" >&2
-			echo "         newer than the running kernel may not work" >&2
-			echo "         (UPDATING: always install the kernel first)." >&2
-			ask "Install world anyway?" || DO_WORLD=no
-		elif [ "$KERNEL_STATE" = installed ] && new_major; then
-			echo "WARNING: the new kernel of a new major release is" >&2
-			echo "         installed but not booted: UPDATING says to" >&2
-			echo "         boot it before installing world." >&2
-			ask "Install world anyway?" || DO_WORLD=no
-		fi
+		world_kernel_ok || DO_WORLD=no
 	fi
 fi
 if [ "$DO_WORLD" = yes ]; then
@@ -2447,14 +2505,7 @@ fi
 
 log "Done"
 if [ "$KERNEL_INSTALLED" = yes ] || [ "$WORLD_INSTALLED" = yes ]; then
-	cat <<-EOF
-	Next steps:
-	  1. reboot
-	  2. verify with: uname -a ; check services
-	  3. after things look good:
-	       cd $SRCDIR && ${MAKE_ENV}make delete-old-libs
-	     (may require rebuilding/reinstalling old 3rd-party packages first)
-	EOF
+	next_steps
 	checkpoint_epilogue
 else
 	checkpoint_epilogue

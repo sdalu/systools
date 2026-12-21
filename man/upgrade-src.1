@@ -100,13 +100,19 @@ The summary printed on exit says what came of the kernel.
 each followed by the resolution of its conflicts; then
 .Cm delete-old ,
 asked.
+When the new kernel is not installed, or is of a new major release and
+not booted yet, whether installed by this run or an earlier one, it
+asks again before the world.
 .It EFI loader
 Update the loader files of the boot partition, then offer the other
 EFI and FAT partitions.
 .El
 .Pp
 Then reboot, check the system, and run
-.Ql make delete-old-libs .
+.Ql make delete-old-libs ;
+after the kernel alone, run again with
+.Fl N
+for the world instead, as the end of the run says.
 .Pp
 The build and the install can run on different machines that share
 .Pa /usr/src
@@ -224,7 +230,11 @@ is made of letters, digits,
 .Ql \&. ,
 .Ql _
 and
-.Ql - .
+.Ql - ,
+other than
+.Ql \&.
+and
+.Ql \&.. .
 Not with
 .Fl b ,
 .Fl E
@@ -287,7 +297,7 @@ Print the usage and exit.
 .It Fl j Ar njobs
 The number of parallel
 .Xr make 1
-jobs; the default is
+jobs, at least one; the default is
 .Va hw.ncpu .
 .It Fl K
 Keep the upgrade, run from inside the boot environment
@@ -301,8 +311,11 @@ whoever took it.
 .It Fl l Ar file
 Record the run in
 .Ar file ,
-which cannot be inside
-.Pa /usr/src .
+which cannot lead inside
+.Pa /usr/src ,
+through
+.Ql ..
+or symbolic links; its text alone does not decide.
 .It Fl M
 As
 .Fl R ,

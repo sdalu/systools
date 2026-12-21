@@ -90,7 +90,10 @@ done << 'EOF'
 -e ../loader.efi
 -e EFI/../../loader.efi
 -e EFI/freebsd/
+-B .
+-B ..
 -j 0
+-j 00
 -j x
 EOF
 
@@ -351,5 +354,102 @@ printed "/root/my tools/upgrade-src" "/etc/src pi.conf" "/etc/it's.conf"
 eval "set -- $out"
 check_eq "$#|${1-}|${4-}|${6-}" "6|/root/my tools/upgrade-src|/etc/src pi.conf|/etc/it's.conf" \
     "install_cmd: a space, a quote: read back as given"
+
+# next_steps, what the end of an install says is left, taken out of the
+# script: delete-old-libs only once the world is in, else the -N run
+sed -n '/^shquote() {/p; /^shword() {/,/^}/p; /^install_cmd() {/,/^}/p;
+    /^next_steps() {/,/^}/p' "$script" > "$tmp/next_steps.sh"
+cat > "$tmp/next_steps.drv" << 'EOF'
+. "$1/next_steps.sh"
+SELF=/root/upgrade-src OPT_SRCCONF= OPT_MAKECONF= SRCDIR=/usr/src MAKE_ENV=
+KERNEL_INSTALLED=$2 WORLD_INSTALLED=$3
+next_steps
+EOF
+# shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+out=$($SH "$tmp/next_steps.drv" "$tmp" yes no)
+check_not_in "$out" "delete-old-libs" \
+    "next steps, kernel only: no delete-old-libs, the old world needs them"
+check_in "$out" "/root/upgrade-src -N" "next steps, kernel only: the -N run"
+# shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+out=$($SH "$tmp/next_steps.drv" "$tmp" yes yes)
+check_in "$out" "make delete-old-libs" "next steps, world installed: delete-old-libs"
+check_not_in "$out" "upgrade-src -N" "next steps, world installed: no -N run"
+
+# world_kernel_ok, the question before a world goes on a kernel not
+# booted, taken out of the script with new_major; the answer is no
+sed -n '/^new_major() {/,/^}/p; /^world_kernel_ok() {/,/^}/p' "$script" \
+    > "$tmp/world_kernel_ok.sh"
+cat > "$tmp/world_kernel_ok.drv" << 'EOF'
+ask() { echo "ASK: $1"; return 1; }
+uname() { echo 14.3-RELEASE-p2; }
+. "$1/world_kernel_ok.sh"
+NEW_KERNEL="FreeBSD $2-RELEASE releng/$2-n1-abcdef012345 GENERIC"
+KERNEL_INSTALLED=$3 KERNEL_STATE=$4
+world_kernel_ok
+EOF
+# world_ok RELEASE INSTALLED STATE — world_kernel_ok's answer; sets rc,
+# out and err as run does
+world_ok() {
+    rc=0
+    # shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+    $SH "$tmp/world_kernel_ok.drv" "$tmp" "$1" "$2" "$3" \
+        > "$tmp/out" 2> "$tmp/err" || rc=$?
+    out=$(cat "$tmp/out")
+    err=$(cat "$tmp/err")
+}
+world_ok 15.1 yes ''
+check_rc 1 "new major, kernel installed by this run: world refused on no"
+check_in "$err" "installed but not booted" \
+    "new major, kernel installed by this run: said so"
+world_ok 15.1 no installed
+check_rc 1 "new major, kernel installed before: world refused on no"
+world_ok 14.4 yes ''
+check_rc 0 "same major, kernel installed by this run: no question"
+check_eq "$out" "" "same major, kernel installed by this run: nothing asked"
+
+# built_commit, the commit a build without a stamp was made from, read
+# from vers.c, taken out of the script
+sed -n '/^built_commit() {/,/^}/p' "$script" > "$tmp/built_commit.sh"
+# commit_of VERSTR — built_commit on a vers.c with that VERSTR; sets out
+commit_of() {
+    printf '#define VERSTR "%s\\n"\n' "$1" > "$tmp/vers.c"
+    # shellcheck disable=SC2086,SC2016  # SH may carry options; $1 is that sh's
+    out=$($SH -c '. "$1/built_commit.sh"; built_commit "$1/vers.c"' sh "$tmp")
+}
+commit_of "FreeBSD 15.1-RELEASE releng/15.1-n283611-88e7371d9dc2 GENERIC"
+check_eq "$out" "88e7371d9dc2" \
+    "built commit, a reproducible build: the hash before the ident"
+commit_of "FreeBSD 15.1-RELEASE #0 releng/15.1-n283611-88e7371d9dc2-dirty: Mon Dec  1 10:00:00 CET 2026"
+check_eq "$out" "88e7371d9dc2" "built commit, a dated build: the hash"
+
+# log_in_srcdir, the -l guard, taken out of the script: it judges the
+# path the log will have, through .. and symlinks, never its text
+sed -n '/^resolve_path() {/,/^}/p; /^log_in_srcdir() {/,/^}/p' "$script" \
+    > "$tmp/log_in_srcdir.sh"
+cat > "$tmp/log_in_srcdir.drv" << 'EOF'
+. "$1/log_in_srcdir.sh"
+SRCDIR=$2
+cd -- "$3" || exit 3
+log_in_srcdir "$4"
+EOF
+mkdir -p "$tmp/src/sys" "$tmp/tmp" "$tmp/src2"
+ln -s src "$tmp/srclink"
+ln -s src2 "$tmp/src2link"
+# inside SRCDIR CWD LOG — whether the guard holds LOG, from CWD, inside
+inside() {
+    rc=0
+    # shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+    $SH "$tmp/log_in_srcdir.drv" "$tmp" "$1" "$2" "$3" || rc=$?
+}
+inside "$tmp/src" "$tmp/src/sys" ../../tmp/run.log
+check_rc 1 "-l, .. out of the source tree: accepted"
+inside "$tmp/src" "$tmp/src/sys" ../run.log
+check_rc 0 "-l, .. still in the source tree: refused"
+inside "$tmp/src" "$tmp" srclink/new/run.log
+check_rc 0 "-l, through a symlink into it, a directory still to make: refused"
+inside "$tmp/src2link" "$tmp" "$tmp/src2link/run.log"
+check_rc 0 "-l, the source tree a symlink, named by it: refused"
+inside "$tmp/src2link" "$tmp" "$tmp/src2/run.log"
+check_rc 0 "-l, the source tree a symlink, named by its target: refused"
 
 finish
