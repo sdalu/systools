@@ -88,6 +88,15 @@ A
 naming a
 .Pa .onnx
 file means piper, under any selector.
+Under
+.Fl E Cm piper ,
+a
+.Fl v
+naming a
+.Pa .onnx
+file or a full voice key needs piper only, not a voice for
+.Fl l :
+the voice says its own language.
 .Pp
 Every engine produces WAV.
 Riva synthesises at the rate asked for, and its WAV header, which
@@ -135,7 +144,12 @@ then in
 .Pa ~/.netrc ,
 where lines starting with
 .Ql #
-are skipped and a trailing backslash joins a line to the next;
+are skipped, a trailing backslash joins a line to the next, and a word
+may be double-quoted, with
+.Ql \e\(dq
+and
+.Ql \e\e
+inside standing for a quote and a backslash;
 .It
 the
 .Ql api_key
@@ -144,7 +158,8 @@ of the client named
 in the
 .Xr aichat 1
 configuration
-.Ev AICHAT_CONFIG .
+.Ev AICHAT_CONFIG ,
+in either order within the client, quoted or not.
 .El
 .Pp
 One token serves every AI Endpoints model.
@@ -190,8 +205,9 @@ installs every voice of
 or every voice the engine has when
 .Fl l
 is not given: gigabytes, so the size is announced first, and voices
-already installed are skipped, which makes an interrupted run
-resumable.
+already installed, in any directory of
+.Ev PIPER_VOICE_PATH ,
+are skipped, which makes an interrupted run resumable.
 Each voice is its
 .Pa .onnx
 model and its
@@ -295,7 +311,13 @@ The language, by default
 .Ql es
 or
 .Ql it
-on riva, and anything the local engines know elsewhere, such as
+on riva, in any case and with
+.Ql _
+or
+.Ql -
+before a region
+.Pq Ql en_US , Ql EN-us ,
+and anything the local engines know elsewhere, such as
 .Ql fr ,
 .Ql pt-br
 or
@@ -324,7 +346,8 @@ The speaking rate, as a multiplier
 .Pq Ql 0.8
 or a percentage
 .Pq Ql 80% ,
-from 25% to 250%: SSML prosody on riva, which therefore takes plain
+from 25% to 250%; a multiplier is rounded to the nearest percent.
+It is SSML prosody on riva, which therefore takes plain
 text rather than markup of one's own, words per minute on espeak-ng,
 and the length scale on piper, so the same
 .Fl s
@@ -345,6 +368,9 @@ or
 within the language, or the path of a
 .Pa .onnx
 model.
+A voice installed in more than one directory of
+.Ev PIPER_VOICE_PATH
+is taken from the first.
 .Fl L
 lists them.
 .El

@@ -115,35 +115,68 @@ usage() {
 
 # Convenience fallback: the api_key of the openai-compatible client named
 # OVH. The client is the list item holding "name: OVH", however deep the
-# list is indented; it ends at the next line indented no further than its
-# dash, so the other clients' keys in the same file are never picked up.
+# list is indented, with its keys in any order; it ends at the next line
+# indented no further than its dash, so the other clients' keys in the
+# same file are never picked up. Only the item's own keys count, not
+# those of a list nested in it. A value may be quoted, single or double,
+# or plain with a trailing "# comment".
 aichat_token() {
     [ -r "$AICHAT_CONFIG" ] || return 1
-    awk '
+    awk -v q="'" '
+        function scalar(v,    c, i) {
+            c = substr(v, 1, 1)
+            if (c == "\"" || c == q) {
+                v = substr(v, 2)
+                i = index(v, c)
+                return i ? substr(v, 1, i - 1) : v
+            }
+            sub(/[[:space:]]+#.*/, "", v)
+            sub(/[[:space:]]+$/, "", v)
+            return v
+        }
+        # An item ends: when it was the OVH client, its key is the answer.
+        function close_item() {
+            if (name[n] == "OVH" && key[n] != "") {
+                print key[n]
+                done = 1
+                exit
+            }
+            n--
+        }
         /^[[:space:]]*(#|$)/ { next }
         {
             match($0, /^ */)
             indent = RLENGTH
             line = substr($0, indent + 1)
+            col = indent
+            while (n > 0 && indent <= dash[n]) close_item()
         }
-        ovh && indent <= item { ovh = 0 }
         line ~ /^-[[:space:]]/ {
-            dash = indent
             line = substr(line, 2)
-            sub(/^[[:space:]]*/, "", line)
+            match(line, /^[[:space:]]*/)
+            n++
+            dash[n] = indent
+            col = indent + 1 + RLENGTH
+            keys[n] = col
+            name[n] = ""
+            key[n] = ""
+            line = substr(line, RLENGTH + 1)
         }
-        line ~ /^name:[[:space:]]*OVH[[:space:]]*$/ { ovh = 1; item = dash }
-        ovh && line ~ /^api_key:[[:space:]]/ {
-            sub(/^api_key:[[:space:]]*/, "", line)
-            print line
-            exit
+        n > 0 && col == keys[n] &&
+        match(line, /^(name|api_key):[[:space:]]+/) {
+            value = scalar(substr(line, RLENGTH + 1))
+            if (line ~ /^name:/) name[n] = value
+            else                 key[n] = value
         }
-    ' dash=-1 item=-1 "$AICHAT_CONFIG"
+        END { while (!done && n > 0) close_item() }
+    ' "$AICHAT_CONFIG"
 }
 
 # The password of the first ~/.authinfo, then ~/.netrc, entry for the AI
 # Endpoints host, as caldav reads them: # comment lines are skipped and a
-# trailing backslash joins a line to the next.
+# trailing backslash joins a line to the next. A word may be in double
+# quotes, inside which a backslash takes the next character as it is
+# (\" and \\), as auth-source reads ~/.authinfo.
 authinfo_token() {
     local file
     for file in "$HOME/.authinfo" "$HOME/.netrc"; do
@@ -152,8 +185,28 @@ authinfo_token() {
             /^[[:space:]]*#/ { next }
             {
                 sub(/\\$/, "")
-                n = split($0, w)
-                for (j = 1; j <= n; j++) word[++nw] = w[j]
+                s = $0
+                while (sub(/^[[:space:]]+/, "", s) >= 0 && s != "") {
+                    if (substr(s, 1, 1) != "\"") {
+                        match(s, /^[^[:space:]]+/)
+                        word[++nw] = substr(s, 1, RLENGTH)
+                        s = substr(s, RLENGTH + 1)
+                        continue
+                    }
+                    w = ""
+                    s = substr(s, 2)
+                    while (s != "") {
+                        c = substr(s, 1, 1)
+                        s = substr(s, 2)
+                        if (c == "\"") break
+                        if (c == "\\") {
+                            c = substr(s, 1, 1)
+                            s = substr(s, 2)
+                        }
+                        w = w c
+                    }
+                    word[++nw] = w
+                }
             }
             END {
                 for (i = 1; i <= nw; i++) {

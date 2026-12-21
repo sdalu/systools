@@ -123,7 +123,30 @@ EOF
 tr_ -q "$clip"
 check_in "$(cat "$CURL_CONFIG")" "Bearer from.aichat" \
     "aichat: the OVH client's key, past a nested list"
+# The key in any order within the item, quoted or with a comment.
+for value in '"from.dq"' "'from.sq'" 'from.cm  # a comment'; do
+    cat > "$HOME/.config/aichat/config.yaml" <<EOF
+clients:
+- type: openai
+  api_key: not.ovh
+  name: other
+- api_key: $value
+  type: openai-compatible
+  name: "OVH"   # ours
+EOF
+    want=${value#[\"\']}
+    want=${want%%[\"\' ]*}
+    tr_ -q "$clip"
+    check_in "$(cat "$CURL_CONFIG" 2> /dev/null)" "Bearer $want" \
+        "aichat: api_key [$value] before the OVH name, read as $want"
+done
 rm -f -- "$HOME/.config/aichat/config.yaml"
+# authinfo: a double-quoted token, with \" and \\ inside, is one word.
+printf '%s\n' 'machine oai.endpoints.kepler.ai.cloud.ovh.net login "a \"b\\ c" password "from.quoted"' \
+    > "$HOME/.authinfo"
+tr_ -q "$clip"
+check_in "$(cat "$CURL_CONFIG" 2> /dev/null)" "Bearer from.quoted" \
+    "authinfo: double-quoted words, escapes and all"
 printf 'machine oai.endpoints.kepler.ai.cloud.ovh.net login x password from.authinfo\n' \
     > "$HOME/.authinfo"
 tr_ -q "$clip"

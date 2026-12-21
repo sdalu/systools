@@ -209,6 +209,105 @@ check_in "$err" "even cut into 148-character pieces" \
     "never short enough: the last size actually tried, not the floor"
 export CURL_RIVA=100000
 
+# -s rounds to the nearest percent: 0.57 * 100 is 56.99... in binary.
+say -s 0.57 -o "$wav" 'Hi.'
+check_in "$(cat "$CURL_REQUESTS")" 'prosody rate=\"57%\"' \
+    "-s 0.57: 57%, rounded rather than truncated"
+
+# Riva reads -l in any case, with _ or - before the region, as piper does.
+for l in EN EN-us en_US; do
+    say -l "$l" -o "$wav" 'Hi.'
+    check_in "$(cat "$CURL_REQUESTS")" '"language_code":"en-US"' \
+        "-l $l: Riva's English"
+done
+say -l de_DE -o "$wav" 'Hallo.'
+check_in "$(cat "$CURL_ARGV")" "https://nvr-tts-de-de." "-l de_DE: Riva's German host"
+
+# piper voices: fr_FR-siwis-medium installed in pv1, nothing for English.
+mkdir -p "$tmp/pv1" "$tmp/pv2" "$tmp/other" "$tmp/dl"
+for d in pv1 pv2 other; do
+    : > "$tmp/$d/fr_FR-siwis-medium.onnx"
+    printf '{}\n' > "$tmp/$d/fr_FR-siwis-medium.onnx.json"
+done
+export PIPER_VOICE_PATH="$tmp/pv1"
+: > "$PIPER_LOG"
+say -E piper -v "$tmp/other/fr_FR-siwis-medium.onnx" -o "$wav" 'Bonjour.'
+check_rc 0 "-E piper -v a .onnx file: no voice for -l needed"
+check_in "$(cat "$PIPER_LOG")" "-m $tmp/other/fr_FR-siwis-medium.onnx" \
+    "-E piper -v a .onnx file: that file speaks"
+say -E piper -v fr_FR-siwis-medium -o "$wav" 'Bonjour.'
+check_rc 0 "-E piper -v a full key: no voice for -l needed"
+check_in "$err" "(piper, fr_FR-siwis-medium.onnx)" \
+    "-E piper -v a full key: that voice speaks"
+
+# The same voice in two directories of the path: the first one wins.
+export PIPER_VOICE_PATH="$tmp/pv1:$tmp/pv2"
+: > "$PIPER_LOG"
+say -E piper -l fr -v siwis -o "$wav" 'Bonjour.'
+check_rc 0 "a voice in two path directories: not ambiguous"
+check_in "$(cat "$PIPER_LOG")" "-m $tmp/pv1/fr_FR-siwis-medium.onnx" \
+    "a voice in two path directories: the first directory's copy"
+
+# A voice installed in a later directory of the path is installed: -d
+# does not fetch it again into the first, writable one.
+# shellcheck disable=SC2089,SC2090  # the quotes are the JSON index's
+CURL_BODY='{"fr_FR-siwis-medium": {"key": "fr_FR-siwis-medium"}}'
+# shellcheck disable=SC2090
+export CURL_BODY PIPER_VOICE_PATH="$tmp/dl:$tmp/pv1"
+run vocalise -E piper -d fr_FR-siwis-medium
+check_in "$err" "fr_FR-siwis-medium already installed" \
+    "-d a voice in a later path directory: already installed"
+check_eq "$(ls -A "$tmp/dl")" "" "-d a voice in a later path directory: nothing fetched"
+rm -f -- "$tmp/dl"/*
+run vocalise -E piper -l fr -d
+check_in "$err" "already installed" \
+    "-d everything, the voice in a later path directory: already installed"
+check_eq "$(ls -A "$tmp/dl")" "" \
+    "-d everything, the voice in a later path directory: nothing fetched"
+
+# jq failing to size a bulk fetch: announced without the size, and the
+# fetch goes on. This jq fails only at sizing (--slurpfile).
+mkdir -p "$tmp/badjq"
+printf '#!/bin/sh\ncase " $* " in *" --slurpfile "*) exit 5 ;; esac\n' \
+    > "$tmp/badjq/jq"
+chmod +x "$tmp/badjq/jq"
+saved_path=$PATH
+export PATH="$tmp/badjq:$PATH" PIPER_VOICE_PATH="$tmp/dl"
+rm -f -- "$tmp/dl"/*
+run vocalise -E piper -l fr -d
+export PATH="$saved_path"
+check_rc 0 "-d everything, jq cannot size it: succeeds"
+check_in "$err" "fetching 1 voices into $tmp/dl" \
+    "-d everything, jq cannot size it: announced without a size"
+check_eq "$(ls "$tmp/dl")" "fr_FR-siwis-medium.onnx
+fr_FR-siwis-medium.onnx.json" "-d everything, jq cannot size it: the voice installed"
+
+# The index cannot be downloaded: that one error, and nothing after it.
+export CURL_CODE=500
+run vocalise -D
+check_rc 1 "-D, no index: exit 1"
+check_in "$err" "could not download" "-D, no index: said so"
+check_not_in "$err" "no piper voice published" "-D, no index: no second error"
+run vocalise -E piper -l fr -d siwis
+check_rc 1 "-d siwis, no index: exit 1"
+check_in "$err" "could not download" "-d siwis, no index: said so"
+check_not_in "$err" "no voice siwis" "-d siwis, no index: no second error"
+unset CURL_CODE CURL_BODY
+export PIPER_VOICE_PATH="$tmp/voices"
+
+# A quoted api_key in aichat's config: transcribe's tests cover the
+# reader, this that vocalise has the same one.
+unset OVH_AI_TOKEN
+mkdir -p "$HOME/.config/aichat"
+printf 'clients:\n- name: OVH\n  api_key: "from.aichat"\n' \
+    > "$HOME/.config/aichat/config.yaml"
+say -o "$wav" 'Hi.'
+check_in "$(cat "$CURL_CONFIG" 2> /dev/null)" "Bearer from.aichat" \
+    "aichat: a quoted api_key, unquoted"
+rm -f -- "$HOME/.config/aichat/config.yaml"
+# shellcheck disable=SC2090
+export OVH_AI_TOKEN='tok.EN-123_x'
+
 for args in '-A bogus' '-E bogus' '-r 7000' '-r abc' '-b x' '-f flac -b 9' \
     '-s 3' '-s abc' '-z'; do
     # shellcheck disable=SC2086  # each case is a word list

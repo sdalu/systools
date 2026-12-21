@@ -69,7 +69,12 @@ then in
 .Pa ~/.netrc ,
 where lines starting with
 .Ql #
-are skipped and a trailing backslash joins a line to the next;
+are skipped, a trailing backslash joins a line to the next, and a word
+may be double-quoted, with
+.Ql \e\(dq
+and
+.Ql \e\e
+inside standing for a quote and a backslash;
 .It
 the
 .Ql api_key
@@ -78,7 +83,8 @@ of the client named
 in the
 .Xr aichat 1
 configuration
-.Ev AICHAT_CONFIG .
+.Ev AICHAT_CONFIG ,
+in either order within the client, quoted or not.
 .El
 .Pp
 One token serves every AI Endpoints model.

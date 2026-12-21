@@ -268,35 +268,68 @@ usage() {
 
 # Convenience fallback: the api_key of the openai-compatible client named
 # OVH. The client is the list item holding "name: OVH", however deep the
-# list is indented; it ends at the next line indented no further than its
-# dash, so the other clients' keys in the same file are never picked up.
+# list is indented, with its keys in any order; it ends at the next line
+# indented no further than its dash, so the other clients' keys in the
+# same file are never picked up. Only the item's own keys count, not
+# those of a list nested in it. A value may be quoted, single or double,
+# or plain with a trailing "# comment".
 aichat_token() {
     [ -r "$AICHAT_CONFIG" ] || return 1
-    awk '
+    awk -v q="'" '
+        function scalar(v,    c, i) {
+            c = substr(v, 1, 1)
+            if (c == "\"" || c == q) {
+                v = substr(v, 2)
+                i = index(v, c)
+                return i ? substr(v, 1, i - 1) : v
+            }
+            sub(/[[:space:]]+#.*/, "", v)
+            sub(/[[:space:]]+$/, "", v)
+            return v
+        }
+        # An item ends: when it was the OVH client, its key is the answer.
+        function close_item() {
+            if (name[n] == "OVH" && key[n] != "") {
+                print key[n]
+                done = 1
+                exit
+            }
+            n--
+        }
         /^[[:space:]]*(#|$)/ { next }
         {
             match($0, /^ */)
             indent = RLENGTH
             line = substr($0, indent + 1)
+            col = indent
+            while (n > 0 && indent <= dash[n]) close_item()
         }
-        ovh && indent <= item { ovh = 0 }
         line ~ /^-[[:space:]]/ {
-            dash = indent
             line = substr(line, 2)
-            sub(/^[[:space:]]*/, "", line)
+            match(line, /^[[:space:]]*/)
+            n++
+            dash[n] = indent
+            col = indent + 1 + RLENGTH
+            keys[n] = col
+            name[n] = ""
+            key[n] = ""
+            line = substr(line, RLENGTH + 1)
         }
-        line ~ /^name:[[:space:]]*OVH[[:space:]]*$/ { ovh = 1; item = dash }
-        ovh && line ~ /^api_key:[[:space:]]/ {
-            sub(/^api_key:[[:space:]]*/, "", line)
-            print line
-            exit
+        n > 0 && col == keys[n] &&
+        match(line, /^(name|api_key):[[:space:]]+/) {
+            value = scalar(substr(line, RLENGTH + 1))
+            if (line ~ /^name:/) name[n] = value
+            else                 key[n] = value
         }
-    ' dash=-1 item=-1 "$AICHAT_CONFIG"
+        END { while (!done && n > 0) close_item() }
+    ' "$AICHAT_CONFIG"
 }
 
 # The password of the first ~/.authinfo, then ~/.netrc, entry for the AI
 # Endpoints host, as caldav reads them: # comment lines are skipped and a
-# trailing backslash joins a line to the next.
+# trailing backslash joins a line to the next. A word may be in double
+# quotes, inside which a backslash takes the next character as it is
+# (\" and \\), as auth-source reads ~/.authinfo.
 authinfo_token() {
     local file
     for file in "$HOME/.authinfo" "$HOME/.netrc"; do
@@ -305,8 +338,28 @@ authinfo_token() {
             /^[[:space:]]*#/ { next }
             {
                 sub(/\\$/, "")
-                n = split($0, w)
-                for (j = 1; j <= n; j++) word[++nw] = w[j]
+                s = $0
+                while (sub(/^[[:space:]]+/, "", s) >= 0 && s != "") {
+                    if (substr(s, 1, 1) != "\"") {
+                        match(s, /^[^[:space:]]+/)
+                        word[++nw] = substr(s, 1, RLENGTH)
+                        s = substr(s, RLENGTH + 1)
+                        continue
+                    }
+                    w = ""
+                    s = substr(s, 2)
+                    while (s != "") {
+                        c = substr(s, 1, 1)
+                        s = substr(s, 2)
+                        if (c == "\"") break
+                        if (c == "\\") {
+                            c = substr(s, 1, 1)
+                            s = substr(s, 2)
+                        }
+                        w = w c
+                    }
+                    word[++nw] = w
+                }
             }
             END {
                 for (i = 1; i <= nw; i++) {
@@ -394,21 +447,23 @@ extension() {
 }
 
 # Never fatal: a language Riva cannot speak is a language for piper or
-# espeak, and which of those applies is settled in resolve_engine.
+# espeak, and which of those applies is settled in resolve_engine. The
+# tag is read the way piper_code reads it, so EN, en_US and EN-us all
+# name Riva's English.
 select_language() {
     language=$1
     language_code=$1
     riva_model=
     voice_prefix=
-    case $1 in
-        en|en-US|en-us) riva_model=nvr-tts-en-us; language_code=en-US
-                        voice_prefix=English-US. ;;
-        de|de-DE|de-de) riva_model=nvr-tts-de-de; language_code=de-DE
-                        voice_prefix=German-DE- ;;
-        es|es-ES|es-es) riva_model=nvr-tts-es-es; language_code=es-ES
-                        voice_prefix=Spanish-ES- ;;
-        it|it-IT|it-it) riva_model=nvr-tts-it-it; language_code=it-IT
-                        voice_prefix=Italian-IT- ;;
+    case $(piper_code "$1" | tr _ -) in
+        en|en-US) riva_model=nvr-tts-en-us; language_code=en-US
+                  voice_prefix=English-US. ;;
+        de|de-DE) riva_model=nvr-tts-de-de; language_code=de-DE
+                  voice_prefix=German-DE- ;;
+        es|es-ES) riva_model=nvr-tts-es-es; language_code=es-ES
+                  voice_prefix=Spanish-ES- ;;
+        it|it-IT) riva_model=nvr-tts-it-it; language_code=it-IT
+                  voice_prefix=Italian-IT- ;;
     esac
 }
 
@@ -528,7 +583,10 @@ piper_pick() {
             sub(/^[^-]*-/, "", short)      # drop the <code>- prefix
             name = short
             sub(/-[^-]*$/, "", name)       # and the -<quality> suffix
-            if (key == w || short == w || name == w) print path
+            # The same voice in two directories is one voice: the
+            # path is in order of preference, so the first copy wins.
+            if ((key == w || short == w || name == w) && !seen[key]++)
+                print path
         }')
     count=$(printf '%s' "$matches" | awk 'NF { n++ } END { print n + 0 }')
     case $count in
@@ -594,6 +652,18 @@ resolve_engine() {
         esac
     fi
 
+    # A .onnx path or a full key says which voice and language it is,
+    # so -E piper then needs piper and nothing for -l; piper_pick and
+    # main look for the voice itself.
+    if [ "$engine" = piper ]; then
+        case $voice in
+            */*|*.onnx|*-*-*)
+                command -v piper >/dev/null 2>&1 ||
+                    die "piper is not installed"
+                return 0 ;;
+        esac
+    fi
+
     if [ -z "$order" ]; then
         engine_can "$engine" || case $engine in
             riva)   die "riva has no $language voice: it speaks en, de," \
@@ -634,13 +704,14 @@ list_voices() {
 }
 
 # A percentage goes through as written; anything else is read as a
-# multiplier, which is the form a caller reaches for first.
+# multiplier, which is the form a caller reaches for first, and rounded
+# to the nearest percent: 0.57 * 100 is a hair under 57 in binary.
 resolve_speed() {
     local percent
     case $1 in
         *%) percent=${1%\%} ;;
         ''|*[!0-9.]*|*.*.*) percent= ;;
-        *)  percent=$(awk -v s="$1" 'BEGIN { printf "%d", s * 100 }') ;;
+        *)  percent=$(awk -v s="$1" 'BEGIN { printf "%d", s * 100 + 0.5 }') ;;
     esac
     case $percent in
         ''|*[!0-9]*) bad "unreadable speed: $1 (try 0.8 or 80%)" ;;
@@ -992,7 +1063,8 @@ voice_prefix_for() {
 # required for listing: every entry carries one "key" line.
 piper_remote_voices() {
     local index
-    index=$(voices_index)
+    # voices_index dies in the substitution's subshell; this passes it on.
+    index=$(voices_index) || exit 1
     grep -o '"key": "[^"]*"' < "$index" |
         sed 's/.*"key": "//; s/"$//' |
         { if [ -n "$1" ]; then
@@ -1044,11 +1116,14 @@ name_matches() {
 # narrowed to -E when that names one engine exactly.
 collect_matches() {
     local e
-    fetch_engines | while IFS= read -r e; do
+    # No pipeline around the lookup: a die inside one would end only its
+    # subshell, and the empty result would be reported a second time.
+    for e in $(fetch_engines); do
         if engine_is_exact "$engine" && [ "$engine" != "$e" ]; then
             continue
         fi
-        name_matches "$e" "$1" | sed "s|^|$e/|"
+        name_matches "$e" "$1" > "$tmpdir/matches.$e"
+        sed "s|^|$e/|" < "$tmpdir/matches.$e"
     done
 }
 
@@ -1058,7 +1133,9 @@ announce_bulk() {
     local count bytes
     [ "$quiet" = no ] || return 0
     count=$(awk 'END { print NR }' < "$tmpdir/all")
-    bytes=$(total_bytes < "$tmpdir/all")
+    # A size jq cannot work out is announced without one rather than
+    # ending the run: set -e would exit on the failed assignment.
+    bytes=$(total_bytes < "$tmpdir/all") || bytes=
     if [ -n "$bytes" ] && [ "$bytes" -gt 0 ] 2>/dev/null; then
         warn "fetching $count voices, $(awk -v b="$bytes" \
             'BEGIN { printf "%.1f GB", b / 1073741824 }') into $(voice_dir)"
@@ -1150,16 +1227,34 @@ voice_dir() {
     printf '%s\n' "$found"
 }
 
+# Installed means both halves side by side in any directory of the path,
+# not only in the one -d writes to: piper finds it wherever it is.
+voice_installed() {
+    (
+        IFS=:
+        set -f
+        for dir in $PIPER_VOICE_PATH; do
+            set +f
+            if [ -e "$dir/$1.onnx" ] && [ -e "$dir/$1.onnx.json" ]; then
+                exit 0
+            fi
+        done
+        exit 1
+    )
+}
+
 # Listed as <engine>/<voice>, filtered to -E when that names one engine
 # exactly. remote_voices reads piper's index; a second engine would put
 # its own lookup here beside it.
 list_remote() {
     local e
-    fetch_engines | while IFS= read -r e; do
+    # No pipeline around the lookup, as in collect_matches.
+    for e in $(fetch_engines); do
         if engine_is_exact "$engine" && [ "$engine" != "$e" ]; then
             continue
         fi
-        remote_voices "$e" "$language" | sed "s|^|$e/|"
+        remote_voices "$e" "$language" > "$tmpdir/remote.$e"
+        sed "s|^|$e/|" < "$tmpdir/remote.$e"
     done
 }
 
@@ -1169,13 +1264,13 @@ fetch_voice() {
     local key dir base suffix target
     key=$1
     base=$(voice_path "$key")
-    dir=$(voice_dir)
     # Both halves present means there is nothing to do, which is what
     # makes an interrupted bulk fetch resumable.
-    if [ -e "$dir/$key.onnx" ] && [ -e "$dir/$key.onnx.json" ]; then
+    if voice_installed "$key"; then
         [ "$quiet" = yes ] || warn "$key already installed"
         return 0
     fi
+    dir=$(voice_dir)
     for suffix in .onnx .onnx.json; do
         target=$key$suffix
         [ "$quiet" = yes ] || warn "fetching $target"
@@ -1510,12 +1605,8 @@ main() {
                 # the announced size is the size of the download and
                 # not of the collection.
                 : > "$tmpdir/wanted"
-                dir=$(voice_dir)
                 while IFS= read -r key; do
-                    if [ -e "$dir/$key.onnx" ] &&
-                       [ -e "$dir/$key.onnx.json" ]; then
-                        continue
-                    fi
+                    voice_installed "$key" && continue
                     printf '%s\n' "$key" >> "$tmpdir/wanted"
                 done < "$tmpdir/all"
                 mv -- "$tmpdir/wanted" "$tmpdir/all"
