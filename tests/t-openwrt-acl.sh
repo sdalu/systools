@@ -38,6 +38,23 @@ check_in "$out" "aa:bb:cc:dd:ee:02   laptop                  yes      -         
     "list: a device on one band is marked confined"
 check_in "$out" "aa:bb:cc:dd:ee:03   ?" "list: a device with no name"
 
+cp -- "$SSH_OUTPUT" "$tmp/records.list"
+cat >> "$SSH_OUTPUT" <<EOF
+name${tab}aa:bb:cc:dd:ee:05${tab}tablet
+client${tab}w0${tab}aa:bb:cc:dd:ee:01
+client${tab}w0${tab}aa:bb:cc:dd:ee:05
+client${tab}w0${tab}aa:bb:cc:dd:ee:06
+EOF
+acl -H router -s home clients
+check_in "$out" "aa:bb:cc:dd:ee:01   phone" "clients: a station on the accept-list"
+check_in "$out" "aa:bb:cc:dd:ee:05   tablet" \
+    "clients: a station on no accept-list, named, is listed"
+check_in "$out" "aa:bb:cc:dd:ee:06   ?" \
+    "clients: a station on no accept-list, unnamed, is listed"
+check_in "$out" "associated on wlan1 (5GHz):
+    (none)" "clients: a radio with no station"
+mv -- "$tmp/records.list" "$SSH_OUTPUT"
+
 acl -n -b 5GHz add AA-BB-CC-DD-EE-FF aabbccddee00 phone
 check_rc 0 "add: succeeds"
 check_in "$(sent)" "'add' '1' '0' '0' '5' 'aa:bb:cc:dd:ee:ff' 'aa:bb:cc:dd:ee:00' 'phone'" \

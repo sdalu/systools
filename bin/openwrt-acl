@@ -354,6 +354,8 @@ report() {
         next
     }
     $1 == "client" {
+        if (!(($2 "/" $3) in assoc))
+            station[$2, ++nstation[$2]] = $3
         assoc[$2 "/" $3] = 1
         next
     }
@@ -366,12 +368,12 @@ report() {
         if (mode == "clients") {
             for (i = 1; i <= nsec; i++) {
                 printf "\n  associated on %s (%s):\n", ifn[i], bnd[i]
-                n = 0
-                for (m in seen)
-                    if (assoc[sec[i] "/" m]) {
-                        printf "    %-19s %s\n", m, label(m) | "sort -k2"
-                        n++
-                    }
+                # every station, whether on an accept-list or not
+                n = nstation[sec[i]] + 0
+                for (j = 1; j <= n; j++) {
+                    m = station[sec[i], j]
+                    printf "    %-19s %s\n", m, label(m) | "sort -k2"
+                }
                 close("sort -k2")
                 if (n == 0) print "    (none)"
             }
