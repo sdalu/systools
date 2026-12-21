@@ -600,4 +600,12 @@ on 2026-10-19 -p 2026-10-19 /tank/fs
 check_rc 2 "a path for the dataset: a usage error"
 check_in "$err" "tank/fs" "a path for the dataset: the name given"
 
+# A snapshot lists as itself, so the name check above passes it: refused
+# on its own, before zfs snapshot is asked for a name with two @.
+pool 2026-10-12 2026-10-18
+on 2026-10-19 tank/fs@2026-10-18
+check_rc 2 "a snapshot for the dataset: a usage error"
+check_in "$err" "tank/fs@2026-10-18" "a snapshot for the dataset: named"
+check_eq "$(cat "$ZFS_LOG")" "" "a snapshot for the dataset: nothing run"
+
 finish

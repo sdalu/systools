@@ -350,6 +350,12 @@ main() {
         exit 2
     fi
 
+    # A snapshot lists as itself, so the name check below would pass it,
+    # and zfs snapshot would then be asked for a name with two @.
+    case $dataset in
+    *@*) warn "give the dataset's name, not the snapshot $dataset"; exit 2 ;;
+    esac
+
     # zfs says why on stderr: no such dataset, or zfs itself failing.  A
     # path names a dataset to zfs list but matches none of the snapshot
     # names, which would leave everything and say all was done.
