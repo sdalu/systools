@@ -63,6 +63,25 @@ check_eq "$(cat -- "$kept" 2> /dev/null)" "$(printf 'TITLE=Kept\nARTIST=Someone'
     "the write fails: the edit kept, alone"
 rm -f -- "$kept"
 
+# A Ctrl-C or Ctrl-\ in an editor that survives it (ed, ex) reaches
+# vorbis-edit too; the editor's exit status and the change still decide.
+# The stand-in signals its parent, then edits and exits 0.
+cat > "$tmp/edit-sig" <<'ED'
+#!/bin/sh
+kill -s "$EDIT_SIG" "$PPID"
+printf 'TITLE=Signalled\nARTIST=Someone\n' > "$1"
+ED
+chmod +x "$tmp/edit-sig"
+for sig in INT QUIT; do
+    export VISUAL="$tmp/edit-sig" EDIT_SIG=$sig
+    ve_ "$ogg"
+    unset VISUAL EDIT_SIG
+    check_rc 0 "SIG$sig during the editor: succeeds"
+    check_eq "$(cat -- "$ogg")" "$(printf 'TITLE=Signalled\nARTIST=Someone')" \
+        "SIG$sig during the editor: the edit written back"
+    check_eq "$(leftovers)" 0 "SIG$sig during the editor: no temporary file left"
+done
+
 export VISUAL='edit-tags --visual'
 ve_ "$ogg"
 unset VISUAL

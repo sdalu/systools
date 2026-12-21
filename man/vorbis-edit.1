@@ -20,6 +20,9 @@ replacing them all, once the editor exits 0 having changed the file.
 An editor that fails, or a file left as it was, writes nothing:
 writing the comments rewrites the whole Ogg file, so an edit abandoned
 costs nothing.
+An interrupt or a quit typed while the editor runs is left to the
+editor: one that survives it and exits 0 having changed the file still
+has its edit written.
 Should the write fail, the edited comments are kept, and their file
 named, so the edit is not lost.
 .Pp

@@ -55,8 +55,15 @@ vorbiscomment -l -R -e -- "$file" > "$tmp" ||
 cp -- "$tmp" "$tmp.orig"
 
 # The editor is a command line, as $EDITOR is everywhere: "emacs -nw".
+# A Ctrl-C or Ctrl-\ typed in the editor reaches this shell too, and an
+# editor that survives it (ed, ex) may still exit 0 with a change: the
+# shell lets both pass while it runs.  A no-op trap, not an ignored
+# signal, so that the editor itself starts with the default disposition.
+trap ':' INT QUIT
 # shellcheck disable=SC2086
 ${VISUAL:-${EDITOR:-vi}} "$tmp" || die "the editor failed: $file left as it was"
+trap 'exit 1' INT
+trap - QUIT
 
 if cmp -s -- "$tmp" "$tmp.orig"; then
     printf '%s: no change\n' "$prog" >&2
