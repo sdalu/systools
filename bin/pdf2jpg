@@ -238,6 +238,15 @@ if [ "$#" -ne 1 ]; then
     exit 2
 fi
 input=$1
+# gs reads a leading - as an option (and skips it), with no -- to say
+# otherwise, and magick reads its output path so too: both are given
+# paths that cannot start with -.
+case $input in
+-*) input=./$input ;;
+esac
+case $outdir in
+-*) outdir=./$outdir ;;
+esac
 
 case $quality in
 '' | *[!0-9]* | 0*) bad "-q must be a quality from 1 to 100: $quality" ;;

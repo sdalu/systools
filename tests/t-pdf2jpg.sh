@@ -107,6 +107,29 @@ check_in "$(log "$GS_ARGV")" "-sDEVICE=pgmraw
 -sOutputICCProfile=my.icc
 -dRenderIntent=1
 -dOverrideICC" "-e gs -g -i: gray, and the ICC profile"
+
+# A PDF named like an option: gs has no -- and skips an unknown switch,
+# so every renderer is handed a path that cannot start with -.
+cp -- "$tmp/w/doc.pdf" "$tmp/w/-x.pdf"
+for engine in poppler gs; do
+    export PDFTOPPM_PAGES='596x842'
+    : > "$PDFTOPPM_LOG"
+    rm -f -- "$GS_ARGV" "$tmp"/w/*.jpg
+    (cd "$tmp/w" && run pdf2jpg -w 600 -e "$engine" -- -x.pdf &&
+        printf '%s\n' "$rc" > "$tmp/result")
+    check_eq "$(cat "$tmp/result")" 0 "a PDF named -x.pdf, -e $engine: succeeds"
+    check_in "$(log "$PDFTOPPM_LOG")" "-mono -r 72 ./-x.pdf" \
+        "a PDF named -x.pdf, -e $engine: the probe given ./-x.pdf"
+    if [ "$engine" = gs ]; then
+        check_eq "$(tail -n 1 "$GS_ARGV")" "./-x.pdf" \
+            "a PDF named -x.pdf, -e gs: gs given ./-x.pdf"
+    else
+        check_in "$(log "$PDFTOPPM_LOG")" "-aaVector yes ./-x.pdf" \
+            "a PDF named -x.pdf, -e poppler: the page given ./-x.pdf"
+    fi
+    check_eq "$(jpgs)" "./-x.jpg " "a PDF named -x.pdf, -e $engine: named -x.jpg"
+done
+rm -f -- "$tmp/w/-x.pdf" "$tmp/w/-x.jpg"
 unset GS_OUTPUT
 
 p2j '596x842' -w 600 -s 5000
@@ -172,6 +195,15 @@ else
         "-quality 92 -sampling-factor 1x1 -interlace JPEG" \
         "no cjpeg: magick encodes"
     check_in "$err" "no cjpeg found, encoding with magick" "no cjpeg: a note says so"
+    # magick reads its last argument, the JPEG, as an option if it
+    # starts with -, so an -o like -out reaches it as ./-out.
+    PATH=$nocjpeg
+    p2j '596x842' -w 600 -x 1 -o -out
+    PATH=$base
+    check_rc 0 "no cjpeg, -o -out: succeeds"
+    check_in "$(log "$MAGICK_LOG")" "-strip ./-out/doc.jpg" \
+        "no cjpeg, -o -out: magick writes ./-out/doc.jpg"
+    rm -rf -- "$tmp/w/-out"
 fi
 
 export PDFTOPPM_FAIL=1
