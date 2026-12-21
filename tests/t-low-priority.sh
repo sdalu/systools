@@ -43,6 +43,10 @@ check_eq "$err" "" "without -v: nothing on stderr"
 run low-priority -v printf '%s|' 'a b' "it's" ''
 check_eq "$out" "a b|it's||" "arguments reach the command intact"
 check_in "$err" "printf '%s|' 'a b' 'it'\\''s' ''" "-v quotes the command so it can be pasted"
+nl='
+'
+run low-priority -v printf '%s|' "a$nl$nl"
+check_in "$err" "printf '%s|' 'a$nl$nl'" "-v keeps an argument's trailing newlines in the command shown"
 
 # shellcheck disable=SC2016  # $1 is for the inner shell
 run low-priority sh -c 'printf "%s" "$1"' x -v

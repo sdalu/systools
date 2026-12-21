@@ -52,9 +52,13 @@ permitted() {
 # Print a word so it can be pasted back into a shell: single-quoted,
 # with embedded quotes as '\'', unless it is made of safe characters.
 quote() {
+    local q
     case $1 in
     '' | *[!A-Za-z0-9_./=:,+@%-]*)
-        printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+        # The dot keeps the word's trailing newlines from the command
+        # substitution, which would drop them.
+        q=$(printf '%s.' "$1" | sed "s/'/'\\\\''/g")
+        printf "'%s'" "${q%.}"
         ;;
     *)
         printf '%s' "$1"
