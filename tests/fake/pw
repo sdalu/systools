@@ -1,9 +1,9 @@
 #!/bin/sh
 # pw: "useradd" is logged to $PW_LOG, one call a line, and adds a
 # passwd(5) line to $FAKE_PASSWD whose home is the -d path under
-# $FAKE_ROOT, created there with the -M mode when -m is given; the uid
-# and gid are $FAKE_ROOT's, so the files the tool makes there are the
-# account's.  Anything else is an unexpected call.
+# $FAKE_ROOT, created there with the -M mode when -m is given, its
+# comment the -c one; the uid and gid are $FAKE_ROOT's, so the files the
+# tool makes there are the account's.  Anything else is an unexpected call.
 set -eu
 [ "${1-}" = useradd ] || {
     printf 'pw (fake): unexpected call: %s\n' "$*" >&2
@@ -11,14 +11,15 @@ set -eu
 }
 printf '%s\n' "$*" >> "$PW_LOG"
 shift
-name='' home='' make=0 mode=755 shell=''
+name='' home='' make=0 mode=755 shell='' comment=''
 while [ "$#" -gt 0 ]; do
     case $1 in
     -n) name=$2; shift ;;
+    -c) comment=$2; shift ;;
     -d) home=$2; shift ;;
     -M) mode=$2; shift ;;
     -s) shell=$2; shift ;;
-    -c | -w) shift ;;
+    -w) shift ;;
     -m) make=1 ;;
     esac
     shift
@@ -32,5 +33,5 @@ fi
 mkdir -p -- "$FAKE_ROOT"
 # shellcheck disable=SC2012  # the owner fields of a path made here
 ids=$(ls -ldn -- "$FAKE_ROOT" | awk '{ print $3 ":" $4 }')
-printf '%s:*:%s:fake:%s:%s\n' "$name" "$ids" "$FAKE_ROOT$home" "$shell" \
-    >> "$FAKE_PASSWD"
+printf '%s:*:%s:%s:%s:%s\n' "$name" "$ids" "$comment" "$FAKE_ROOT$home" \
+    "$shell" >> "$FAKE_PASSWD"

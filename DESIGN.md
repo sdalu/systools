@@ -209,7 +209,9 @@ it, and taking a grant away is a decision for whoever made it.
 without it the key works from anywhere, and the datasets are open to
 whoever copies it. `restrict` takes away forwarding and a terminal;
 the sshd `Match` block the man page recommends narrows the session
-again, on the side this tool leaves to the administrator.
+again, on the side this tool leaves to the administrator. For the same
+reason `-f` refuses what would bring the anywhere back: a wildcard
+(`*`, `?`) and a block of prefix length 0 (`0.0.0.0/0`, `::/0`).
 
 A run is declarative: its arguments state the account's whole state,
 every key it takes and every dataset it may send, and the run
@@ -224,6 +226,9 @@ whole file (the account is the puller's alone), and on the datasets not
 given the six permissions it manages, held directly, are taken back. A
 permission beyond those six is named and never removed: something else
 may need it, and taking it away is a decision for whoever granted it.
+The same holds for one of the six granted to everyone or to a group
+the account is in: the account holds it, but the grant is not its own,
+so it is named and left.
 
 The empty set is refused, not converged to: no `-k` would empty
 `authorized_keys` and no dataset would take every delegation back, and
@@ -232,8 +237,23 @@ the account down is a separate act, left to the administrator.
 
 The account is made by each system's own tool, `pw useradd` or
 `useradd --system`, and an existing one is never modified: an account
-someone else made is theirs to change. All the refusals come before
-the first change, so a refused run leaves nothing half made.
+someone else made is theirs to change. Nor is it used unless it is
+this tool's, marked by the comment given at its creation, not uid 0,
+and owning its home: otherwise `-u root` or `-u daemon` would rewrite
+`/root/.ssh/authorized_keys`. An account made by hand is adopted by
+giving it the comment, an act of the administrator's, not a flag.
+
+The home belongs to the account, which can swap any path in it for a
+link between a check and a write. So root does nothing there but list:
+the read, the comparison's input, the temporary file, the modes and
+the rename all run as the account (`su -m` on FreeBSD, whose base has
+no `setpriv`; `setpriv` on Linux), from `/`, the paths passed in the
+environment. A link it plants then leads only where it could write
+anyway. A path it does not own is refused rather than given to it,
+since that chown would be root writing under the home again.
+
+All the refusals come before the first change, so a refused run leaves
+nothing half made.
 
 
 ## pushover: what reaches curl, and how

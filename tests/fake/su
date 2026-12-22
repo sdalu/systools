@@ -2,5 +2,18 @@
 # su: records its arguments in $SU_ARGV, one per line, and the command
 # upgrade-src hands root's shell through the environment,
 # $UPGRADE_SRC_SU, in $SU_CMD; runs nothing and asks for no password.
+# With $SU_RUN_LOG set it runs instead: "su -m USER -c COMMAND" appends
+# its arguments to that file, one call a line, and runs COMMAND under sh
+# as the runner, standard input passed on; with $SU_FAIL set too, it
+# fails without running it.
+if [ -n "${SU_RUN_LOG-}" ]; then
+    printf '%s\n' "$*" >> "$SU_RUN_LOG"
+    [ -z "${SU_FAIL-}" ] || exit 1
+    if [ "$#" -ne 4 ] || [ "$1" != -m ] || [ "$3" != -c ]; then
+        printf 'su (fake): unexpected call: %s\n' "$*" >&2
+        exit 2
+    fi
+    exec sh -c "$4"
+fi
 printf '%s\n' "$@" > "$SU_ARGV"
 printf '%s\n' "${UPGRADE_SRC_SU-}" > "$SU_CMD"

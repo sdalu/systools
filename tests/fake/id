@@ -1,9 +1,17 @@
 #!/bin/sh
 # id: answers -u with $ID_U when it is set, so a tool's root check sees
 # the user the test names whoever runs the suite; anything else, or -u
-# with ID_U unset, goes to the real id.
+# with ID_U unset, goes to the real id.  With $ID_GROUPS set, "-Gn USER"
+# answers it and "-G USER" answers $ID_GIDS, the groups of an account
+# the test owns.
 if [ "${1-}" = -u ] && [ "$#" -eq 1 ] && [ -n "${ID_U-}" ]; then
     printf '%s\n' "$ID_U"
     exit 0
+fi
+if [ "$#" -eq 2 ] && [ -n "${ID_GROUPS-}" ]; then
+    case $1 in
+    -Gn) printf '%s\n' "$ID_GROUPS"; exit 0 ;;
+    -G) printf '%s\n' "${ID_GIDS-}"; exit 0 ;;
+    esac
 fi
 PATH=$ORIG_PATH exec id "$@"

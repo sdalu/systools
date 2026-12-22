@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt ZFS-SEND-ACCOUNT 1
 .Os
 .Sh NAME
@@ -28,7 +28,8 @@ needs to pull the snapshots of each
 over ssh as an unprivileged user: an account, its key, and the ZFS
 permissions replication needs, no more.
 A run states the whole state of the account: the keys given are all
-its keys, and the datasets given all it may send.
+its keys, and the datasets given all it may send by grants made to it
+by name.
 It changes only what differs, prints each change on standard output,
 and says
 .Dq nothing to change
@@ -53,8 +54,19 @@ on Linux by
 .Ql useradd --system ,
 which leaves the password locked, its home
 .Pa /var/lib/ Ns Ar user .
-An account that exists is not modified; its home is read from
-.Ql getent passwd .
+An account that exists is used, never modified, only when it is this
+tool's: its uid is not 0, its comment is exactly
+.Dq ZFS send for replication ,
+the one given at its creation, and its home, read from
+.Ql getent passwd ,
+is a directory it owns.
+Any other is refused.
+An account made by hand is adopted by giving it that comment:
+.Ql pw usermod USER -c 'ZFS send for replication'
+on
+.Fx ,
+.Ql usermod -c 'ZFS send for replication' USER
+on Linux.
 .It
 The home's
 .Pa .ssh/authorized_keys
@@ -65,11 +77,34 @@ in the order given, each as
 the account is the puller's alone, so the file is this tool's.
 A key is added, updated when its line differs, or removed when it is
 no longer given, and each is named by its type and comment, never its
-base64.
+base64, every byte that is not printable shown as
+.Ql \&? .
 The file is rewritten only when its content changes, beside itself and
 renamed into place.
-The directory is made mode 700 and the file mode 600, both owned by
-.Ar user .
+The directory is made mode 700 and the file mode 600.
+Everything under the home is done as
+.Ar user
+itself, never as root
+.Po
+.Ql su -m
+on
+.Fx ,
+.Xr setpriv 1
+on Linux
+.Pc :
+root only lists the paths.
+A
+.Pa .ssh
+or
+.Pa authorized_keys
+owned by another, a symbolic link, or an
+.Pa authorized_keys
+that is not a regular file is refused, not repaired; when the account
+is still to be made and its home is there already, the home, its
+.Pa .ssh
+and its
+.Pa authorized_keys
+are checked so before it is.
 .It
 On each
 .Ar dataset
@@ -113,6 +148,11 @@ A permission
 .Ar user
 holds beyond these six is named on standard error and kept, wherever
 it is.
+So is one of the six granted on a dataset to everyone or to a group
+.Ar user
+is in, unless the run grants it there too: such a grant is not
+.Ar user Ns 's
+own, and is never removed.
 .Sh OPTIONS
 .Bl -tag -width "-k keyfile"
 .It Fl f Ar from
@@ -120,11 +160,21 @@ The puller's address, or a comma list of them, for every key's
 .Ql from=
 option, as
 .Xr sshd 8
-reads it: addresses, CIDR blocks or host name patterns.
+reads it: addresses, CIDR blocks, host names, each negated by a
+leading
+.Ql \&! .
 Required: a key without
 .Ql from=
 opens the datasets to whoever steals it.
-No quotes or spaces.
+No quotes, backslashes or spaces, and nothing that lets every address
+in: no wildcard
+.Ql *
+or
+.Ql \&? ,
+and no block of prefix length 0, such as
+.Ql 0.0.0.0/0
+or
+.Ql ::/0 .
 .It Fl h
 Print the usage and exit.
 .It Fl k Ar keyfile
@@ -141,11 +191,16 @@ the type one of
 .Sy sk-ssh-ed25519@openssh.com
 or
 .Sy sk-ecdsa-sha2-nistp256@openssh.com .
+A carriage return ending the line, as a file saved with CRLF line ends
+has, is no part of it.
 Refused: a private key, more than one key line, a line carrying options
 already, an unknown type, and
 .Sy ssh-dss .
 Required: without it the run would empty
-.Pa authorized_keys .
+.Pa authorized_keys ;
+an empty or blank
+.Ar keyfile
+is a usage error for the same reason.
 .It Fl n
 A dry run: print what would change, and change nothing.
 .It Fl p Ar perm
@@ -165,6 +220,7 @@ is a usage error.
 .It Fl u Ar user
 The account; the default is
 .Ql zfs-send .
+One that exists must be this tool's, as said above.
 .It Fl V
 Print the version and exit.
 .El
@@ -172,12 +228,15 @@ Print the version and exit.
 .Ex -std
 It exits 1 when not run as root, on a system other than
 .Fx
-or Linux, when a key file is refused or a dataset does not exist, and
-when a change fails; 2 on a usage error: a missing or empty
+or Linux, when a key file is refused or a dataset does not exist, when
+the account exists but is not this tool's, when a path under its home
+is refused, and when a change fails; 2 on a usage error: a missing or
+empty
 .Fl f ,
+one with a wildcard or a /0 block,
 no
-.Fl k ,
-or no
+.Fl k
+or an empty one, or no
 .Ar dataset ,
 so that a slip cannot empty the key file or take every permission
 back.
@@ -230,7 +289,16 @@ nor removes the account, nor prepares the receiving side.
 A permission granted by hand to
 .Ar user
 that is one of the six it manages is taken back like its own, on a
-dataset not given.
+dataset not given; one granted to its group or to everyone is named,
+never removed.
+.Pp
+The check on
+.Fl f
+refuses a wildcard and a /0 block, not every set of blocks that
+together covers all addresses, such as
+.Ql 0.0.0.0/1,128.0.0.0/1 :
+.Fl f
+should name the puller's addresses, or a block that holds them.
 .Pp
 The permissions are read with one
 .Ql zfs allow

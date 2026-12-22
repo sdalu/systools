@@ -1,0 +1,16 @@
+#!/bin/sh
+# ls: with $FAKE_ROOT set, an operand under /var/db/ or /var/lib/ names
+# its copy under $FAKE_ROOT, where the pw and useradd stand-ins make an
+# account's home, so a tool's look at a home before the account exists
+# sees the test's tree; every other operand, and every call without
+# FAKE_ROOT, is the real ls's, unchanged.
+if [ -n "${FAKE_ROOT-}" ]; then
+    for a; do
+        shift
+        case $a in
+        /var/db/* | /var/lib/*) a=$FAKE_ROOT$a ;;
+        esac
+        set -- "$@" "$a"
+    done
+fi
+PATH=$ORIG_PATH exec ls "$@"

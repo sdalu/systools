@@ -1,0 +1,18 @@
+#!/bin/sh
+# setpriv: appends its arguments to $SETPRIV_LOG, one call a line, and
+# runs the command after "--" as the runner, standard input passed on;
+# with $SETPRIV_FAIL set, fails without running it.  The suite does not
+# run as root, so no id changes.
+printf '%s\n' "$*" >> "${SETPRIV_LOG:-/dev/null}"
+[ -z "${SETPRIV_FAIL-}" ] || exit 1
+while [ "$#" -gt 0 ]; do
+    case $1 in
+    --) shift; break ;;
+    esac
+    shift
+done
+if [ "$#" -eq 0 ]; then
+    printf 'setpriv (fake): no command\n' >&2
+    exit 2
+fi
+exec "$@"

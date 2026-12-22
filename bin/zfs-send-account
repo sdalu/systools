@@ -9,19 +9,25 @@
 #   - the account USER (default zfs-send) exists: created when absent,
 #     with no password, /bin/sh, and a home of its own, mode 700
 #     (/var/db/USER on FreeBSD, /var/lib/USER on Linux); an existing
-#     account is not modified, its home read from getent passwd;
+#     account is used, never modified, only when it is this tool's: not
+#     uid 0, its comment the one given at creation, its home its own;
 #   - its HOME/.ssh/authorized_keys (dir 700, file 600, the user's) is
 #     exactly the keys given, in their order, each as
-#     `restrict,from="FROM" KEY`; a key no longer given is removed;
+#     `restrict,from="FROM" KEY`; a key no longer given is removed.
+#     Under the home root only lists: the reads and writes run as the
+#     account (su -m on FreeBSD, setpriv on Linux), and a path the
+#     account does not own, a link, or a file that is not regular is
+#     refused, not repaired;
 #   - on each dataset given the user holds PERM (send, the default,
 #     send:raw or send:encrypted, as far as the local zfs knows them:
 #     `zfs allow` alone lists those), hold, release and bookmark, for the
 #     dataset and its descendants, and no other send permission (send,
 #     send:raw, send:encrypted) there; on every other dataset, those six
 #     granted to it directly are taken back.  Any other permission it
-#     holds is named on stderr, never removed.
+#     holds is named on stderr, never removed; so is one of the six
+#     granted to everyone or to a group it is in, beyond the run's own.
 # Every refusal comes before the first change; no -k or no dataset is a
-# usage error, never an empty set.  Each change is printed; a run that
+# usage error, never an empty set, and so is an -f wildcard or /0.  Each change is printed; a run that
 # finds nothing to do says "nothing to change".
 # Exit status: 0 success, 1 failure, 2 usage error.
 # shellcheck disable=SC3043  # local: not POSIX, but every target shell has it
@@ -35,6 +41,8 @@ readonly send_family='send send:raw send:encrypted'
 nl=$(printf '\nx')
 nl=${nl%x}
 readonly nl
+cr=$(printf '\r')
+readonly cr
 readonly comment='ZFS send for replication'
 # The key types an authorized_keys line may start with; ssh-dss is
 # refused by name, as OpenSSH no longer accepts it.
@@ -91,6 +99,13 @@ one_of() {
     return 1
 }
 
+# Print $1 with each byte that is not printable shown as '?': text from
+# a key file or the account's own reaches root's terminal, where an
+# escape sequence would act.
+printable() {
+    printf '%s' "$1" | LC_ALL=C tr -c '[:print:]' '?'
+}
+
 # Read the key of the file $1 into key_type, key_blob and key_comment,
 # or die saying why it is no public key to install.
 read_key() {
@@ -104,6 +119,8 @@ read_key() {
     [ "$lines" = 1 ] ||
         die "$key_file must hold exactly one key line, not ${lines:-0}"
     line=$(grep '[^[:space:]]' "$key_file")
+    # A .pub saved with CRLF line ends: the CR is no part of the key.
+    line=${line%"$cr"}
     # shellcheck disable=SC2086  # split into the line's fields on purpose
     set -f && set -- $line && set +f
     first=$1
@@ -118,7 +135,7 @@ read_key() {
                     "give the bare key"
             fi
         done
-        die "$key_file: unknown key type $first"
+        die "$key_file: unknown key type $(printable "$first")"
     fi
     [ "$#" -ge 2 ] || die "$key_file: the key line has no key"
     case $2 in
@@ -159,46 +176,77 @@ create_account() {
     esac
 }
 
-# Give path $1 mode $2 (as ls -ld shows it, with the type letter) and
-# the user's ownership, when it has not.
-fix_path() {
-    local listing
-    listing=$(ls -ldn -- "$1") || die "cannot read $1"
+# Print the ls -ldn line of $1, nothing when there is none: under the
+# home this is all root does itself.
+listing_of() {
+    ls -ldn -- "$1" 2> /dev/null || :
+}
+
+# Die unless the listing $2 of path $1 is the user's: a path another
+# owns is not repaired, as root would have to write under the home.
+owned() {
+    local path="$1"
     # shellcheck disable=SC2086  # the listing's fields
-    set -- "$1" "$2" $listing
-    case $3 in
-    "$2"*) ;;
-    *)
-        log "make $1 mode ${2#?}"
-        [ "$dry_run" -eq 1 ] || chmod -- "$(mode_of "$2")" "$1" ||
-            die "cannot chmod $1"
+    set -- $2
+    [ "$3" = "$uid" ] || die "$path is not $user's: owner uid $3"
+}
+
+# The work done under the home, run as the account by as_account: each
+# argument a step, in order; the paths and the keys come in the
+# environment, never in a command line.
+# shellcheck disable=SC2016  # a script's text, expanded when it runs
+readonly account_script='set -eu
+cd /
+tmp=
+cleanup() { [ -z "$tmp" ] || rm -f -- "$tmp"; }
+trap cleanup EXIT
+trap "exit 1" HUP INT TERM
+for step; do
+    case $step in
+    read) cat -- "$ZSA_KEYS" ;;
+    mkdir) mkdir -m 700 -- "$ZSA_SSH" ;;
+    chmod-ssh) chmod -- 700 "$ZSA_SSH" ;;
+    chmod-keys) chmod -- 600 "$ZSA_KEYS" ;;
+    write)
+        tmp=$(mktemp "$ZSA_KEYS.XXXXXX")
+        printf "%s\n" "$ZSA_WANT" > "$tmp"
+        chmod -- 600 "$tmp"
+        mv -f -- "$tmp" "$ZSA_KEYS"
+        tmp=
         ;;
     esac
-    if [ "$5" != "$uid" ] || [ "$6" != "$gid" ]; then
-        log "give $1 to $user"
-        [ "$dry_run" -eq 1 ] || chown -- "$uid:$gid" "$1" ||
-            die "cannot chown $1"
-    fi
-}
+done'
 
-mode_of() {
-    case $1 in
-    drwx------) printf '700\n' ;;
-    -rw-------) printf '600\n' ;;
+# Run the steps $@ of account_script as the user, from /: root never
+# writes under the home, where the user could swap a path for a link.
+as_account() {
+    case $os in
+    FreeBSD)
+        # su -m runs the command with root's shell, which may be csh:
+        # the script comes on standard input to an explicit sh.
+        printf '%s\n' "$account_script" | su -m "$user" -c "/bin/sh -s $*"
+        ;;
+    Linux)
+        printf '%s\n' "$account_script" |
+            setpriv --reuid "$uid" --regid "$gid" --init-groups -- \
+                /bin/sh -s "$@"
+        ;;
     esac
 }
 
-# Print, one a line, how the authorized_keys $1 (/dev/null when there
-# is none) differs from $want: "add key", "update key" or "remove key",
-# each with the key's type and comment, never its base64.
+# Print, one a line, how the authorized_keys read on standard input
+# differs from $want: "add key", "update key" or "remove key",
+# each with the key's type and comment, never its base64, and each byte
+# that is not printable shown as '?' (see printable).
 key_changes() {
     local types
     types=$(printf '%s\n' "$key_types ssh-dss" | tr '\n' ' ')
-    WANT=$want awk -v types="$types" '
+    WANT=$want LC_ALL=C awk -v types="$types" '
         function describe(line, i,   f, n, s, j) {
             n = split(line, f, " ")
             s = f[i]
             for (j = i + 2; j <= n; j++) s = s " " f[j]
+            gsub(/[^[:print:]]/, "?", s)
             return s
         }
         BEGIN {
@@ -231,7 +279,7 @@ key_changes() {
         END {
             for (i = 1; i <= n; i++)
                 if (!(blob[i] in seen)) print "add key " desc[blob[i]]
-        }' "$1"
+        }'
 }
 
 # Log each of the changes $2 key_changes printed, for the file $1.
@@ -244,61 +292,122 @@ $2
 EOF
 }
 
-# Make HOME/.ssh/authorized_keys exactly $want: the account is the
-# puller's alone, so the file is this tool's.
-install_keys() {
-    local ssh_dir="$home/.ssh" keys changes p
-    keys=$ssh_dir/authorized_keys
-
-    # Root writing through a link the user planted would write anywhere.
-    for p in "$ssh_dir" "$keys"; do
-        [ ! -L "$p" ] || die "$p is a symbolic link: not following it"
-    done
-    if [ ! -d "$ssh_dir" ]; then
-        log "create $ssh_dir"
-        if [ "$dry_run" -eq 0 ]; then
-            mkdir -m 700 -- "$ssh_dir" || die "cannot create $ssh_dir"
-            chown -- "$uid:$gid" "$ssh_dir" || die "cannot chown $ssh_dir"
-        fi
-    else
-        fix_path "$ssh_dir" drwx------
-    fi
-
-    if [ -f "$keys" ]; then
-        changes=$(key_changes "$keys") || die "cannot read $keys"
-    else
-        changes=$(key_changes /dev/null) || die "cannot compare the keys"
-    fi
-    log_changes "$keys" "$changes"
-    if [ ! -f "$keys" ] || [ "$want" != "$(cat -- "$keys")" ]; then
-        [ -n "$changes" ] || log "put the keys of $keys in the given order"
-        [ "$dry_run" -eq 1 ] || write_keys "$keys" "$want"
-    fi
-    [ ! -f "$keys" ] || fix_path "$keys" -rw-------
+# Refuse, under the home $1, a .ssh or an authorized_keys that is a
+# link (the account would follow it with its own rights only, but sshd
+# would not), a .ssh that is no directory, an authorized_keys that is no
+# regular file (the key would go inside a directory, or into a fifo,
+# where sshd never reads it), and, once the account exists ($uid set),
+# either of them it does not own.  Sets l_ssh and l_keys to their
+# listings, empty for a path not there.
+check_paths() {
+    local ssh_dir="$1/.ssh" keys="$1/.ssh/authorized_keys"
+    l_ssh=$(listing_of "$ssh_dir")
+    l_keys=
+    case $l_ssh in
+    '') ;;
+    l*) die "$ssh_dir is a symbolic link: not following it" ;;
+    d*)
+        [ -z "$uid" ] || owned "$ssh_dir" "$l_ssh"
+        l_keys=$(listing_of "$keys")
+        ;;
+    *) die "$ssh_dir is not a directory" ;;
+    esac
+    case $l_keys in
+    '') ;;
+    l*) die "$keys is a symbolic link: not following it" ;;
+    -*) [ -z "$uid" ] || owned "$keys" "$l_keys" ;;
+    *) die "$keys is not a regular file" ;;
+    esac
 }
 
-# Write $2 to $1 through a temporary file of the same directory, renamed
-# into place, so that sshd never reads it half written.
-write_keys() {
-    tmp_keys=$(mktemp "$1.XXXXXX") || die "cannot create a file beside $1"
-    if ! { printf '%s\n' "$2" > "$tmp_keys" &&
-        chmod -- 600 "$tmp_keys" &&
-        chown -- "$uid:$gid" "$tmp_keys" &&
-        mv -f -- "$tmp_keys" "$1"; }; then
-        die "cannot write $1"
+# Before the account is made, the home it will take may be there
+# already: refuse now what install_keys would refuse once it is made,
+# so that no refusal comes after the first change.
+check_new_home() {
+    local h l l_ssh l_keys
+    case $os in
+    FreeBSD) h=/var/db/$user ;;
+    *) h=/var/lib/$user ;;
+    esac
+    l=$(listing_of "$h")
+    case $l in
+    '') ;;
+    l*) die "$h is a symbolic link: not following it" ;;
+    d*) check_paths "$h" ;;
+    *) die "$h is not a directory" ;;
+    esac
+}
+
+# Make HOME/.ssh/authorized_keys exactly $want: the account is the
+# puller's alone, so the file is this tool's.  Root only lists the
+# paths; reading and writing them is the account's.
+install_keys() {
+    local ssh_dir="$home/.ssh" keys l_ssh l_keys current='' changes
+    local steps=''
+    keys=$ssh_dir/authorized_keys
+
+    # Every refusal first.
+    check_paths "$home"
+
+    export ZSA_SSH="$ssh_dir" ZSA_KEYS="$keys" ZSA_WANT="$want"
+    if [ -n "$l_keys" ]; then
+        current=$(as_account read) || die "cannot read $keys as $user"
     fi
-    tmp_keys=
+    changes=$(printf '%s\n' "$current" | key_changes) ||
+        die "cannot compare the keys"
+
+    case $l_ssh in
+    '')
+        log "create $ssh_dir"
+        steps='mkdir'
+        ;;
+    drwx------*) ;;
+    *)
+        log "make $ssh_dir mode 700"
+        steps=chmod-ssh
+        ;;
+    esac
+    log_changes "$keys" "$changes"
+    if [ -z "$l_keys" ] || [ "$want" != "$current" ]; then
+        [ -n "$changes" ] || log "put the keys of $keys in the given order"
+        steps="$steps write"
+    else
+        case $l_keys in
+        -rw-------*) ;;
+        *)
+            log "make $keys mode 600"
+            steps="$steps chmod-keys"
+            ;;
+        esac
+    fi
+    [ "$dry_run" -eq 0 ] && [ -n "$steps" ] || return 0
+    # shellcheck disable=SC2086  # the steps, one word each
+    as_account $steps || die "cannot write $keys as $user"
 }
 
 # Print the user's permissions on dataset $1, one a line: "ld PERM" for
 # one granted on the dataset itself for it and its descendants, "l
 # PERM" or "d PERM" for one granted there locally or for the
-# descendants only, "inherited PERM" for one granted on an ancestor.
+# descendants only, "inherited PERM" for one granted on an ancestor;
+# and "shared HOLDER PERM" for one granted on the dataset itself to
+# everyone or to a group the user is in ($member_of), HOLDER
+# "everyone" or "group:NAME".
 held_on() {
     local listing
     listing=$(zfs allow "$1") || return 1
-    printf '%s\n' "$listing" | awk -v user="$user" -v ds="$1" '
-        /^---- Permissions on / { on = $4; next }
+    printf '%s\n' "$listing" |
+        awk -v user="$user" -v ds="$1" -v groups="$member_of" '
+        # The name is all between "on " and the blank before the dashes
+        # that pad the header: it may hold spaces itself.
+        BEGIN {
+            n = split(groups, g, " ")
+            for (i = 1; i <= n; i++) in_group[g[i]] = 1
+        }
+        /^---- Permissions on / {
+            on = substr($0, 21)
+            sub(/ -*$/, "", on)
+            next
+        }
         /^Local permissions:/ { kind = "l"; next }
         /^Descendent permissions:/ { kind = "d"; next }
         /^Local\+Descendent permissions:/ { kind = "ld"; next }
@@ -307,6 +416,16 @@ held_on() {
             how = (on == ds) ? kind : "inherited"
             n = split($3, p, ",")
             for (i = 1; i <= n; i++) print how, p[i]
+            next
+        }
+        kind != "" && on == ds && $1 == "everyone" {
+            n = split($2, p, ",")
+            for (i = 1; i <= n; i++) print "shared", "everyone", p[i]
+            next
+        }
+        kind != "" && on == ds && $1 == "group" && ($2 in in_group) {
+            n = split($3, p, ",")
+            for (i = 1; i <= n; i++) print "shared", "group:" $2, p[i]
         }'
 }
 
@@ -335,6 +454,34 @@ warn_others() {
         warn "$user also holds $others on $1; left as it is"
 }
 
+# Name on stderr the permissions this tool manages that the list $2
+# (dataset $1's) shows granted there to everyone or to a group the user
+# is in, but for those of the words $3: the user holds them through a
+# grant that is not its own, and taking that back is not this tool's.
+warn_shared() {
+    local line
+    printf '%s\n' "$2" | awk -v managed="$managed" -v skip="$3" '
+        BEGIN {
+            n = split(managed, m, " ")
+            for (i = 1; i <= n; i++) ok[m[i]] = 1
+            n = split(skip, m, " ")
+            for (i = 1; i <= n; i++) no[m[i]] = 1
+        }
+        $1 == "shared" && ($3 in ok) && !($3 in no) && !seen[$2, $3]++ {
+            if (!($2 in perms)) who[++k] = $2
+            perms[$2] = ($2 in perms) ? perms[$2] "," $3 : $3
+        }
+        END {
+            for (i = 1; i <= k; i++) {
+                h = who[i]
+                sub(/^group:/, "group ", h)
+                print h " holds " perms[who[i]]
+            }
+        }' | while IFS= read -r line; do
+        warn "$line on $1, and $user with it; left as it is"
+    done
+}
+
 # Take the permissions $2, a comma list, from the user on dataset $1.
 unallow() {
     log "unallow $user $2 on $1"
@@ -357,6 +504,7 @@ delegate() {
         holds "$p" "$held" ld || missing=1
     done
     warn_others "$ds" "$held" 'ld|l|d|inherited'
+    warn_shared "$ds" "$held" "$grant"
     [ "$missing" -eq 1 ] || return 0
     perms=$(printf '%s\n' "$grant" | tr ' ' ',')
     log "allow $user $perms on $ds"
@@ -375,6 +523,47 @@ undelegate() {
     done
     [ -z "$drop" ] || unallow "$ds" "$drop"
     warn_others "$ds" "$held" 'ld|l|d'
+    warn_shared "$ds" "$held" ''
+}
+
+# Refuse an -f element that lets a key in from anywhere, the very thing
+# -f is required against: a wildcard, or a block of prefix length 0.
+check_from() {
+    local rest="$1," e
+    while [ -n "$rest" ]; do
+        e=${rest%%,*}
+        rest=${rest#*,}
+        case $e in
+        *[*?]*) warn "-f: no wildcard: $e"; exit 2 ;;
+        */*)
+            case ${e##*/} in
+            '' | *[!0]*) ;;
+            *) warn "-f: /0 is every address: $e"; exit 2 ;;
+            esac
+            ;;
+        esac
+    done
+}
+
+# An account that exists is used only when this tool made it: not uid 0,
+# its comment the one create_account gives, its home its own.  Any other
+# is someone else's, and so is its authorized_keys.
+check_account() {
+    local id h l
+    id=$(passwd_field "$user" 3) || die "cannot read the account $user"
+    [ "$id" != 0 ] || die "$user is uid 0"
+    [ "$(passwd_field "$user" 5)" = "$comment" ] ||
+        die "$user is not this tool's account: its comment is not" \
+            "\"$comment\""
+    h=$(passwd_field "$user" 6)
+    l=$(listing_of "$h")
+    case $l in
+    d*) ;;
+    *) die "$user's home $h is not its own" ;;
+    esac
+    # shellcheck disable=SC2086  # the listing's fields
+    set -- $l
+    [ "$3" = "$id" ] || die "$user's home $h is not its own"
 }
 
 dry_run=0
@@ -382,14 +571,23 @@ user=zfs-send
 perm=send
 from=
 key_files=
-tmp_keys=
+member_of=
+uid=
 
 main() {
-    local opt ds name f all line
+    local opt ds name f all line given
     while getopts f:k:np:u:hV opt; do
         case $opt in
         f) from=$OPTARG ;;
-        k) key_files=$key_files$OPTARG$nl ;;
+        k)
+            # An empty -k names no file: let through, it would leave the
+            # set of keys empty, and authorized_keys with it.
+            case $OPTARG in
+            *[![:space:]]*) ;;
+            *) usage >&2; exit 2 ;;
+            esac
+            key_files=$key_files$OPTARG$nl
+            ;;
         n) dry_run=1 ;;
         p) perm=$OPTARG ;;
         u) user=$OPTARG ;;
@@ -410,10 +608,16 @@ main() {
         warn "-f is required: the key is only for the puller's address"
         exit 2
     fi
-    # A quote or a space would end the from= option and start another.
+    # A quote or a space would end the from= option and start another; a
+    # backslash escapes the character after it, the closing quote too,
+    # and sshd rejects the line.
     case $from in
-    *[\"[:space:]]*) warn "-f: no quotes or spaces: $from"; exit 2 ;;
+    *[\"\\[:space:]]*)
+        warn "-f: no quotes, backslashes or spaces: $from"
+        exit 2
+        ;;
     esac
+    check_from "$from"
     case $user in
     '' | -*) warn "-u: not an account name: $user"; exit 2 ;;
     esac
@@ -426,10 +630,14 @@ main() {
 
     [ "$(id -u)" = 0 ] || die "must run as root"
     os=$(uname -s)
+    # What the home gets is written as the account, through su -m on
+    # FreeBSD (whose base has no setpriv) and setpriv on Linux.
     case $os in
-    FreeBSD | Linux) ;;
+    FreeBSD) runner=su ;;
+    Linux) runner=setpriv ;;
     *) die "runs on FreeBSD or Linux, not $os" ;;
     esac
+    command -v "$runner" > /dev/null || die "$runner not found"
 
     # Which send permissions exist depends on the OpenZFS release:
     # zfs allow alone prints the table of those it knows, on stderr.
@@ -470,23 +678,30 @@ EOF
         fi
     done
 
-    trap '[ -z "$tmp_keys" ] || rm -f -- "$tmp_keys"' EXIT
     trap 'exit 1' HUP INT TERM
 
-    if ! getent passwd "$user" > /dev/null; then
+    if getent passwd "$user" > /dev/null; then
+        check_account
+    else
+        check_new_home
         create_account
     fi
     if home=$(passwd_field "$user" 6); then
         uid=$(passwd_field "$user" 3)
         gid=$(passwd_field "$user" 4)
         [ -d "$home" ] || die "$user's home $home is not a directory"
+        # zfs allow names a group by its name, or by its id when it has
+        # none.
+        member_of=$(id -Gn "$user") || die "cannot read the groups of $user"
+        gids=$(id -G "$user") || die "cannot read the groups of $user"
+        member_of="$member_of $gids"
         install_keys
     elif [ "$dry_run" -eq 1 ]; then
         case $os in
         FreeBSD) home=/var/db/$user ;;
         *) home=/var/lib/$user ;;
         esac
-        log_changes "$home/.ssh/authorized_keys" "$(key_changes /dev/null)"
+        log_changes "$home/.ssh/authorized_keys" "$(key_changes < /dev/null)"
     else
         die "account $user created, but getent cannot find it"
     fi
@@ -495,12 +710,17 @@ EOF
         delegate "$ds"
     done
     # The datasets given are the whole set: a grant of this tool's left on
-    # another is taken back.
+    # another is taken back.  A name may hold spaces, so the names are
+    # compared as whole lines.
+    given=$nl$(printf '%s\n' "$@")$nl
     all=$(zfs list -H -o name -t filesystem,volume) ||
         die "cannot list the datasets"
     while IFS= read -r ds; do
         [ -n "$ds" ] || continue
-        one_of "$ds" "$*" || undelegate "$ds"
+        case $given in
+        *"$nl$ds$nl"*) ;;
+        *) undelegate "$ds" ;;
+        esac
     done <<EOF
 $all
 EOF

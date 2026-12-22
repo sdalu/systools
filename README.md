@@ -38,7 +38,7 @@ there is nothing to build.
 | `wireguard-peers` | print each WireGuard peer's last handshake and traffic as InfluxDB line protocol, under the names of telegraf's wireguard input; a device that cannot be read prints nothing and fails | `wg` |
 | `with-gnu-make` | run a command with GNU make exposed as `make`, and `cc` as `gcc` where there is none | `gmake` |
 | `zfs-prune-snapshots` | destroy all but the newest N snapshots of datasets | `zfs` |
-| `zfs-send-account` | on a ZFS source host, create or update the unprivileged account a backup host's syncoid pulls from, to exactly the keys and datasets given: its ssh keys restricted to the puller's address, and only `send` (or `send:raw`, or `send:encrypted` where the local zfs knows it), `hold`, `release` and `bookmark` delegated on the datasets, taken back from those no longer given; run as root | `zfs`; `pw` (FreeBSD) or `useradd` (Linux); `getent` |
+| `zfs-send-account` | on a ZFS source host, create or update the unprivileged account a backup host's syncoid pulls from, to exactly the keys and datasets given: its ssh keys restricted to the puller's address, and only `send` (or `send:raw`, or `send:encrypted` where the local zfs knows it), `hold`, `release` and `bookmark` delegated on the datasets, taken back from those no longer given; run as root | `zfs`; `pw` and `su` (FreeBSD) or `useradd` and `setpriv` (Linux); `getent` |
 | `zfs-snapshot` | take today's dated snapshot of a dataset and expire old ones; meant to run once a day | `zfs` |
 
 Each tool prints its usage with `-h`, and has a man page (`man/`,
