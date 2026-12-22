@@ -298,6 +298,7 @@ SRCDIR=/usr/src
 NJOBS=$(sysctl -n hw.ncpu)
 SKIP_BUILD=no
 BUILD_ONLY=no
+INSTALL_ONLY=no
 RESUME_ETC=no
 OPT_SRCCONF=
 OPT_MAKECONF=
@@ -323,7 +324,7 @@ while getopts B:bCdEe:FKj:l:MNm:pRr:s:h opt; do
 	case "$opt" in
 	# asked for after other options too: stdout and success
 	h) help; exit 0 ;;
-	# an empty name would read as the option not given
+	# an empty value would read as the option not given
 	B) BE_NAME=$OPTARG; [ -n "$BE_NAME" ] || usage ;;
 	K) KEEP=yes ;;
 	F) FIRMWARE=yes ;;
@@ -334,15 +335,18 @@ while getopts B:bCdEe:FKj:l:MNm:pRr:s:h opt; do
 	# one target only: -R -M would leave the last one silently winning
 	R) [ -z "$SWITCH" ] || usage; SWITCH=R ;;
 	M) [ -z "$SWITCH" ] || usage; SWITCH=M ;;
-	E) RESUME_ETC=yes; SKIP_BUILD=yes ;;
-	e) OPT_LOADER=$OPTARG ;;
-	l) OPT_LOG=$OPTARG ;;
+	# -N -E would leave -E silently winning
+	E) [ "$INSTALL_ONLY" = no ] || usage
+	   RESUME_ETC=yes; SKIP_BUILD=yes ;;
+	e) OPT_LOADER=$OPTARG; [ -n "$OPT_LOADER" ] || usage ;;
+	l) OPT_LOG=$OPTARG; [ -n "$OPT_LOG" ] || usage ;;
 	j) NJOBS=$OPTARG; OPT_NJOBS=$OPTARG ;;
 	# an empty host (an unset variable) would run here instead
 	r) REMOTE=$OPTARG; [ -n "$REMOTE" ] || usage ;;
-	N) SKIP_BUILD=yes ;;
-	m) OPT_MAKECONF=$OPTARG ;;
-	s) OPT_SRCCONF=$OPTARG ;;
+	N) [ "$RESUME_ETC" = no ] || usage
+	   INSTALL_ONLY=yes; SKIP_BUILD=yes ;;
+	m) OPT_MAKECONF=$OPTARG; [ -n "$OPT_MAKECONF" ] || usage ;;
+	s) OPT_SRCCONF=$OPTARG; [ -n "$OPT_SRCCONF" ] || usage ;;
 	*) usage ;;
 	esac
 done
@@ -536,15 +540,27 @@ fi
 # exists: a .. after a directory still to make is only known then.
 # $1 as it will name a file once its directory is made, from the cwd
 # when relative: its longest existing leading part through realpath
-# (.., symlinks), the rest as is
+# (.., symlinks), the rest as is.  A dangling symlink on the way is
+# where a write goes through: its target decides, not its name (32
+# links at most, as a loop would never end)
 resolve_path() {
-	local _head _tail
+	local _head _tail _link _n
 	case "$1" in
 	/*) _head=$1 ;;
 	*)  _head=$PWD/$1 ;;
 	esac
 	_tail=
+	_n=0
 	until [ -e "$_head" ]; do
+		if [ -L "$_head" ] && [ "$_n" -lt 32 ]; then
+			_n=$((_n + 1))
+			_link=$(readlink -- "$_head")
+			case "$_link" in
+			/*) _head=$_link ;;
+			*)  _head=$(dirname -- "$_head")/$_link ;;
+			esac
+			continue
+		fi
 		_tail=/${_head##*/}$_tail
 		_head=$(dirname -- "$_head")
 	done
@@ -785,6 +801,7 @@ install_cmd() {
 # EFI removable-media loader name for this architecture
 case "$(uname -m)" in
 	amd64)		BOOTEFI=bootx64.efi  ;;
+	arm)		BOOTEFI=bootarm.efi  ;;
 	arm64|aarch64)	BOOTEFI=bootaa64.efi ;;
 	i386)		BOOTEFI=bootia32.efi ;;
 	riscv*)		BOOTEFI=bootriscv64.efi ;;

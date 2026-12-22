@@ -76,6 +76,8 @@ done << 'EOF'
 -K -s src.conf
 -K -m make.conf
 -K -j 2
+-N -E
+-E -N
 -F
 -F -p
 -C -b
@@ -98,7 +100,7 @@ done << 'EOF'
 EOF
 
 # the empty values, which a line cannot carry
-for opt in -B -j -r; do
+for opt in -B -e -j -l -m -r -s; do
     reset
     run upgrade-src "$opt" '' < /dev/null
     if [ "$rc" = 2 ] && [ -z "$(touched)" ]; then
@@ -451,5 +453,33 @@ inside "$tmp/src2link" "$tmp" "$tmp/src2link/run.log"
 check_rc 0 "-l, the source tree a symlink, named by it: refused"
 inside "$tmp/src2link" "$tmp" "$tmp/src2/run.log"
 check_rc 0 "-l, the source tree a symlink, named by its target: refused"
+ln -s src/up.log "$tmp/dangle.log"
+inside "$tmp/src" "$tmp" "$tmp/dangle.log"
+check_rc 0 "-l, a dangling symlink leading into it: refused"
+ln -s dangle2.log "$tmp/dangle1.log"
+ln -s src/sys/up.log "$tmp/dangle2.log"
+inside "$tmp/src" "$tmp" dangle1.log
+check_rc 0 "-l, a chain of symlinks, the last dangling, into it: refused"
+ln -s tmp/up.log "$tmp/dangle3.log"
+inside "$tmp/src" "$tmp" dangle3.log
+check_rc 1 "-l, a dangling symlink leading out of it: accepted"
+ln -s loop.log "$tmp/loop.log"
+inside "$tmp/src" "$tmp" loop.log
+check_rc 1 "-l, a symlink loop: judged, not followed forever"
+
+# the EFI removable-media loader name, taken out of the script, under
+# a uname -m stub
+sed -n '/^case .*uname -m/,/^esac/p' "$script" > "$tmp/bootefi.sh"
+# bootefi MACHINE — the loader name for that uname -m; sets out
+bootefi() {
+    # shellcheck disable=SC2086,SC2016  # SH may carry options; $1 is that sh's
+    out=$($SH -c 'm=$2; uname() { echo "$m"; }; . "$1/bootefi.sh"
+        echo "$BOOTEFI"' \
+        sh "$tmp" "$1")
+}
+bootefi arm
+check_eq "$out" "bootarm.efi" "boot loader name, arm: bootarm.efi"
+bootefi arm64
+check_eq "$out" "bootaa64.efi" "boot loader name, arm64: bootaa64.efi"
 
 finish
