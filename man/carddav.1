@@ -74,7 +74,8 @@ created, and a card with no UID is given one.
 When several files hold the same UID, the last one wins, so a
 .Fl B
 directory restores to its newest copies.
-A file not in UTF-8 is refused, and nothing is imported.
+A file not in UTF-8 is refused, and nothing is imported; a byte order
+mark before its first card is skipped.
 .It Cm delete Ar contact
 The contact deleted.
 .It Cm backup Op Ar file
@@ -274,7 +275,7 @@ is not given.
 The editor of
 .Cm edit ;
 .Xr vi 1
-by default.
+when unset or empty.
 .It Ev EMAIL
 The user, when nothing else names one
 .Pq Sx Credentials ;

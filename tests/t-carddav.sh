@@ -244,6 +244,35 @@ check_in "$err" "$tmp/latin1.vcf: not UTF-8" \
     "import, a file not in UTF-8: the file named"
 check_not_in "$(verbs)" "PUT" "import, a file not in UTF-8: nothing stored"
 
+# A byte order mark, as Windows editors write one, is not part of the
+# first card.
+{
+    printf '\357\273\277'
+    printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:bom-1\r\nFN:Bom One\r\nEND:VCARD\r\n'
+    printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:bom-2\r\nFN:Bom Two\r\nEND:VCARD\r\n'
+} > "$tmp/bom.vcf"
+dav import "$tmp/bom.vcf"
+check_rc 0 "import: a BOM before the first card: succeeds"
+check_in "$(cat "$books/Default"/*.vcf)" "UID:bom-1" \
+    "import: a BOM before the first card: that card stored"
+check_in "$(cat "$books/Default"/*.vcf)" "UID:bom-2" \
+    "import: a BOM before the first card: the next one stored"
+
+# An empty EDITOR is unset, as for a shell: vi edits.
+mkdir -p "$tmp/vibin"
+cat > "$tmp/vibin/vi" <<'EOF'
+#!/bin/sh
+awk '{ sub(/^FN:Bom Two/, "FN:Bom Deux"); print }' "$1" \
+    > "$1.new" && mv -f -- "$1.new" "$1"
+EOF
+chmod +x "$tmp/vibin/vi"
+export EDITOR='' PATH="$tmp/vibin:$PATH"
+dav edit bom-2
+export EDITOR=false PATH="${PATH#"$tmp/vibin:"}"
+check_rc 0 "edit, an empty EDITOR: succeeds"
+check_in "$(cat "$books/Default"/*.vcf)" "FN:Bom Deux" \
+    "edit, an empty EDITOR: vi edits, as when unset"
+
 # --- credentials -----------------------------------------------------------
 
 printf 'machine 127.0.0.1 login netrc@example.org password fromfile\n' \

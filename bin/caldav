@@ -346,7 +346,8 @@ module CalDAV
             end
         end
 
-        # [Time, false] for "H:MM" on date.
+        # [Time, false] for "H:MM" on date.  A time the clocks skip is
+        # refused: Time.local would move it on, unseen.
         def clock(date, word, text)
             kind = word.include?(":") ? "time" : "date"
             m = word.match(CLOCK) or
@@ -355,7 +356,11 @@ module CalDAV
             raise ArgumentError, "invalid time: #{text}" if
                 hour > 23 || minute > 59
 
-            [Time.local(date.year, date.month, date.day, hour, minute), false]
+            time = Time.local(date.year, date.month, date.day, hour, minute)
+            raise ArgumentError, "no such local time: #{text}" unless
+                [time.to_date, time.hour, time.min] == [date, hour, minute]
+
+            [time, false]
         end
 
         # "DTSTART;VALUE=DATE:20261015", ";TZID=Europe/Paris:...T140000":
@@ -432,6 +437,42 @@ module CalDAV
             unit = { "w" => 604_800, "d" => 86_400, "h" => 3600, "m" => 60 }
             text.scan(/(\d+)\s*([wdhm])/i)
                 .sum { |n, u| n.to_i * unit[u.downcase] }
+        end
+
+        # A time of no zone, the same wall clock wherever it is read.
+        def floating?(line)
+            !line.value.match?(DATE) && !line.value.end_with?("Z") &&
+                line.param("TZID").nil?
+        end
+
+        # The zone a DTSTART-like line's time is told in, for zoned: UTC,
+        # its TZID, or nil (the local zone) for a floating time.
+        def zone_of(line)
+            line.value.end_with?("Z") ? "UTC" : line.param("TZID")
+        end
+
+        # Moves [time, all_day], a time of zone tzid, on by an iCalendar
+        # period: its weeks and days are calendar days in that zone, so
+        # that P1D across a change of clocks keeps the wall clock; its
+        # hours, minutes and seconds are exact.
+        def after((time, all_day), period, tzid)
+            return shift([time, all_day], seconds(period)) if all_day
+
+            m = period.match(PERIOD) or raise Error, "bad duration: #{period}"
+            sign = m[1] == "-" ? -1 : 1
+            days = sign * ((m[2].to_i * 7) + m[3].to_i)
+            rest = sign * [3600, 60, 1].zip(m.captures.drop(3))
+                                       .sum { |unit, n| unit * n.to_i }
+            [Time.at(zoned(tzid) { later(time, days) }) + rest, false]
+        end
+
+        # time days later on the wall clock of the zone in force, as a
+        # Rational, so that Time.at gives it in the local zone.
+        def later(time, days)
+            wall = Time.at(time.to_r)
+            day  = wall.to_date + days
+            Time.local(day.year, day.month, day.day, wall.hour, wall.min,
+                       wall.sec + wall.subsec).to_r
         end
 
         # "PT1H30M", "P1D", "-PT15M" -> seconds.
@@ -992,8 +1033,8 @@ def ends_at(item, (start, all_day))
     if (line = item.line("DTEND"))
         CalDAV::When.of(line).first
     elsif (period = item["DURATION"])
-        CalDAV::When.shift([start, all_day],
-                           CalDAV::When.seconds(period)).first
+        zone = CalDAV::When.zone_of(item.line("DTSTART"))
+        CalDAV::When.after([start, all_day], period, zone).first
     end
 end
 
@@ -1109,48 +1150,61 @@ def raise_sequence(item)
     item.set("SEQUENCE:#{item["SEQUENCE"].to_i + 1}")
 end
 
-# Seconds from DTSTART to DTEND (or its DURATION), or an hour (a day)
-# when it has neither or the start changes between a time and a day.
+# The length a moved event keeps: seconds from DTSTART to DTEND, or its
+# DURATION, a period applied to the new start; an hour (a day) for an
+# item with no start yet, or one whose start changes between a time and
+# a day.  nil for an event with neither end nor duration: RFC 5545 gives
+# it none, and it is left without.
 def length_of(item, all_day)
     default = all_day ? 86_400 : 3600
     from = item.line("DTSTART") or return default
+    to, period = item.line("DTEND"), item["DURATION"]
+    return if to.nil? && period.nil?
+
     from, from_day = CalDAV::When.of(from)
     return default if from_day != all_day
 
-    if (to = item.line("DTEND"))
-        CalDAV::When.of(to).first - from
-    elsif (period = item["DURATION"])
-        CalDAV::When.seconds(period)
-    else
-        default
-    end
+    to ? CalDAV::When.of(to).first - from : period
 end
 
-# DTEND from --end, else --duration or the kept length; a computed end
-# is written in DTSTART's zone.  It must be of DTSTART's kind and after it.
+# DTEND from --end, else --duration or the kept length.  It must be of
+# DTSTART's kind and after it.
 def finish(item, length)
     return if item.name != "VEVENT"
 
-    line = item.line("DTSTART")
-    start, start_day = line && CalDAV::When.of(line)
-    stop = stop_of(start, start_day, length)
-    return if stop.nil?
+    line  = item.line("DTSTART")
+    start = line && CalDAV::When.of(line)
+    stop  = stop_of(line, start, length) or return
 
-    check_stop(start, start_day, stop) if start
-    tzid = $opts[:end] ? CalDAV::When.local_zone : line.param("TZID")
+    check_stop(*start, stop) if start
     item.delete("DURATION")
-    item.set(CalDAV::When.prop("DTEND", *stop, tzid))
+    item.set(end_prop(line, stop))
 end
 
-def stop_of(start, start_day, length)
+# The DTEND line for stop: floating when DTSTART is (RFC 5545), else
+# --end in the local zone and a computed end in DTSTART's.
+def end_prop(line, stop)
+    if line && CalDAV::When.floating?(line)
+        return "DTEND:#{stop.first.strftime("%Y%m%dT%H%M%S")}"
+    end
+
+    tzid = $opts[:end] ? CalDAV::When.local_zone : line.param("TZID")
+    CalDAV::When.prop("DTEND", *stop, tzid)
+end
+
+# [Time, all_day] the event ends at; nil when nothing sets an end.
+def stop_of(line, (start, start_day), length)
     if $opts[:end]
         time, all_day = CalDAV::When.parse($opts[:end], start || Time.now)
         return [all_day ? (time.to_date + 1).to_time : time, all_day]
     end
     length = CalDAV::When.length($opts[:duration]) if $opts[:duration]
     return if length.nil? || start.nil?
+    return CalDAV::When.shift([start, start_day], length) unless
+        length.is_a?(String)
 
-    CalDAV::When.shift([start, start_day], length)
+    CalDAV::When.after([start, start_day], length,
+                       CalDAV::When.zone_of(line))
 end
 
 def check_stop(start, start_day, (stop, all_day))
@@ -1316,7 +1370,7 @@ end
 
 def edit_loop(dav, href, object, etag, path)
     loop do
-        system(*ENV.fetch("EDITOR", "vi").shellsplit, path) or
+        system(*(given_env("EDITOR") || "vi").shellsplit, path) or
             die "editor failed; your copy is #{path}"
         return save_edit(dav, href, object, etag, path)
     rescue CalDAV::Error, ArgumentError, *NETWORK_ERRORS => e
@@ -1334,18 +1388,30 @@ def save_edit(dav, href, object, etag, path)
     if edited.to_s == object.to_s
         warn "#{$op.program_name}: unchanged"
     else
-        follow(object.main, edited.main) if object.main && edited.main
-        edited.main&.touch
+        follow_all(object, edited)
         store(dav, href, edited, etag)
     end
     true
 end
 
-# A new time raises SEQUENCE, so that attendees' copies follow, unless
-# the edit raised it already.
+# Each item, the event and each modified occurrence, is paired with its
+# old version by RECURRENCE-ID and followed; the event is stamped anyway.
+def follow_all(object, edited)
+    old = object.items.to_h { [[it.name, it["RECURRENCE-ID"]], it] }
+    edited.items.each do |item|
+        before = old[[item.name, item["RECURRENCE-ID"]]]
+        follow(before, item) if before
+    end
+    edited.main&.touch
+end
+
+# A new time stamps the item and raises its SEQUENCE, so that attendees'
+# copies follow, unless the edit raised it already.
 def follow(old, item)
     times = %w[DTSTART DTEND DURATION DUE]
     return if times.all? { old.line(it) == item.line(it) }
+
+    item.touch
     return if item["SEQUENCE"].to_i > old["SEQUENCE"].to_i
 
     item.set("SEQUENCE:#{old["SEQUENCE"].to_i + 1}")

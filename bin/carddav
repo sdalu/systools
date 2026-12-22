@@ -99,8 +99,10 @@ module CardDAV
             [text, nil]
         end
 
+        # A byte order mark, as Windows editors write one, is not part of
+        # the first card.
         def self.parse_all(text)
-            text.gsub(/\r?\n[ \t]/, "").scan(
+            text.delete_prefix("﻿").gsub(/\r?\n[ \t]/, "").scan(
                 /^BEGIN:VCARD\r?$.*?^END:VCARD\r?$/mi
             ).map { new(it) }
         end
@@ -118,8 +120,8 @@ module CardDAV
         attr_reader :lines
 
         def initialize(text)
-            body = text.gsub(/\r?\n[ \t]/, "").lines(chomp: true)
-                       .reject(&:empty?)
+            body = text.delete_prefix("﻿").gsub(/\r?\n[ \t]/, "")
+                       .lines(chomp: true).reject(&:empty?)
             @lines = body.map { Line.parse(it) }
                          .reject { %w[BEGIN END].include?(it.base) }
         end
@@ -706,7 +708,7 @@ end
 
 def edit_loop(dav, href, card, etag, path)
     loop do
-        system(*ENV.fetch("EDITOR", "vi").shellsplit, path) or
+        system(*(given_env("EDITOR") || "vi").shellsplit, path) or
             die "editor failed; your copy is #{path}"
         return save_edit(dav, href, card, etag, path)
     rescue CardDAV::Error, ArgumentError, *NETWORK_ERRORS => e

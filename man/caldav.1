@@ -144,7 +144,9 @@ or a day counted from today, with or without a time:
 Nothing else is taken: a day that does not exist
 .Pq Ql 2026-11-31 ,
 a time out of range
-.Pq Ql 24:00
+.Pq Ql 24:00 ,
+a time the clocks skip
+.Pq Ql "2026-03-29 2:30" No in Europe/Paris
 or a word not among these
 .Pq Ql friday
 is a usage error.
@@ -174,6 +176,14 @@ a zone that has no such name, a POSIX rule or a file elsewhere, is
 written in UTC, the same instant.
 A recurring event is not given such a time, since its occurrences
 would move at each change of clocks; whole days as dates.
+The end of an event whose start is floating
+.Pq no zone, Ql DTSTART:20261113T090000
+is written floating too.
+The days and weeks of a
+.Ql DURATION
+are calendar days in the start's zone, so
+.Ql P1D
+across a change of clocks ends at the same time of day.
 .Pp
 Every change is conditional, so a newer version is never overwritten:
 an event is created only where none is
@@ -191,6 +201,11 @@ and a new time also raises its
 .Ql SEQUENCE ,
 so that attendees' copies follow; a new event starts at
 .Ql SEQUENCE:0 .
+In
+.Cm edit ,
+a modified occurrence given a new time is stamped and has its
+.Ql SEQUENCE
+raised too.
 .Ss The server and the calendar
 With
 .Fl U ,
@@ -367,7 +382,8 @@ then
 to the event itself and not to its modified occurrences.
 .It Fl -start Ns = Ns Ar when
 Set the start.
-An event moved by its start alone keeps its length.
+An event moved by its start alone keeps its length; one with neither
+end nor duration is left without.
 A recurring event with modified occurrences is not moved, since they
 would be orphaned, nor one with
 .Ql EXDATE
@@ -407,7 +423,7 @@ is not given.
 The editor of
 .Cm edit ;
 .Xr vi 1
-by default.
+when unset or empty.
 .It Ev EMAIL
 The user, when nothing else names one
 .Pq Sx Credentials ;
@@ -448,8 +464,8 @@ or password.
 A usage error: an unknown option or command, a missing argument, a
 .Ar when ,
 .Ar length ,
-regex or URL that does not parse, or an end that is not after the
-start.
+regex or URL that does not parse, a time the clocks skip, or an end
+that is not after the start.
 .El
 .Sh EXAMPLES
 This week and the next, in every calendar:

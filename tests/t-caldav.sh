@@ -457,6 +457,126 @@ check_in "$err" "$tmp/latin1.ics: not UTF-8" \
     "import, a file not in UTF-8: the file named"
 check_not_in "$(verbs)" "PUT" "import, a file not in UTF-8: nothing stored"
 
+# An edit that moves a modified occurrence raises its SEQUENCE and
+# stamps it, as for the event itself; the event, its times kept, keeps
+# its SEQUENCE.
+{
+    printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ser-1\r\n'
+    printf 'SUMMARY:Series\r\nDTSTART:20261102T090000Z\r\n'
+    printf 'DTEND:20261102T100000Z\r\nRRULE:FREQ=WEEKLY\r\nSEQUENCE:0\r\n'
+    printf 'END:VEVENT\r\nBEGIN:VEVENT\r\nUID:ser-1\r\nSUMMARY:Series\r\n'
+    printf 'RECURRENCE-ID:20261109T090000Z\r\nDTSTART:20261109T090000Z\r\n'
+    printf 'DTEND:20261109T100000Z\r\nSEQUENCE:0\r\n'
+    printf 'DTSTAMP:20260101T000000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n'
+} > "$cals/Default/ser.ics"
+cat > "$tmp/ed-override" <<'EOF'
+#!/bin/sh
+awk '{ sub(/^DTSTART:20261109T090000Z/, "DTSTART:20261109T110000Z")
+       sub(/^DTEND:20261109T100000Z/, "DTEND:20261109T120000Z"); print }' \
+    "$1" > "$1.new" && mv -f -- "$1.new" "$1"
+EOF
+EDITOR="sh $tmp/ed-override" cal edit ser-1
+check_rc 0 "edit, an override moved: succeeds"
+override=$(sed -n '/^RECURRENCE-ID/,/^END:VEVENT/p' "$cals/Default/ser.ics")
+check_in "$override" "SEQUENCE:1" "edit, an override moved: its SEQUENCE raised"
+check_not_in "$override" "DTSTAMP:20260101T000000Z" \
+    "edit, an override moved: its DTSTAMP renewed"
+check_in "$(sed -n '1,/^END:VEVENT/p' "$cals/Default/ser.ics")" "SEQUENCE:0" \
+    "edit, an override moved: the event's SEQUENCE kept"
+
+# An empty EDITOR is unset, as for a shell: vi edits.
+mkdir -p "$tmp/vibin"
+cat > "$tmp/vibin/vi" <<'EOF'
+#!/bin/sh
+awk '{ sub(/^LOCATION:New/, "LOCATION:Vi"); print }' "$1" \
+    > "$1.new" && mv -f -- "$1.new" "$1"
+EOF
+chmod +x "$tmp/vibin/vi"
+export EDITOR='' PATH="$tmp/vibin:$PATH"
+cal edit loc-1
+export EDITOR=false PATH="${PATH#"$tmp/vibin:"}"
+check_rc 0 "edit, an empty EDITOR: succeeds"
+check_in "$(cat "$cals/Default/loc.ics")" "LOCATION:Vi" \
+    "edit, an empty EDITOR: vi edits, as when unset"
+
+# An event with neither end nor duration has no length (RFC 5545): one
+# moved by its start alone is left without; a new one lasts an hour.
+# noend FILE UID DTSTART — a VEVENT with no DTEND and no DURATION.
+noend() {
+    printf '%s\r\n' BEGIN:VCALENDAR VERSION:2.0 BEGIN:VEVENT "UID:$2" \
+        "SUMMARY:$2" "DTSTART$3" END:VEVENT END:VCALENDAR > "$1"
+}
+noend "$cals/Default/point.ics" point-1 :20261110T090000Z
+cal set point-1 --start '2026-11-10 11:00'
+check_rc 0 "set --start, an event with no end: succeeds"
+check_in "$(cat "$cals/Default/point.ics")" "DTSTART;TZID=UTC:20261110T110000" \
+    "set --start, an event with no end: moved"
+check_not_in "$(cat "$cals/Default/point.ics")" "DTEND" \
+    "set --start, an event with no end: no DTEND given"
+check_not_in "$(cat "$cals/Default/point.ics")" "DURATION" \
+    "set --start, an event with no end: no DURATION given"
+noend "$cals/Default/pday.ics" pday-1 ';VALUE=DATE:20261110'
+cal set pday-1 --start 2026-11-12
+check_in "$(cat "$cals/Default/pday.ics")" "DTSTART;VALUE=DATE:20261112" \
+    "set --start, a day with no end: moved"
+check_not_in "$(cat "$cals/Default/pday.ics")" "DTEND" \
+    "set --start, a day with no end: no DTEND given"
+check_not_in "$(cat "$cals/Default/pday.ics")" "DURATION" \
+    "set --start, a day with no end: no DURATION given"
+noend "$cals/Default/point.ics" point-1 :20261110T090000Z
+cal set point-1 --start '2026-11-10 11:00' --duration 30
+check_in "$(cat "$cals/Default/point.ics")" "DTEND;TZID=UTC:20261110T113000" \
+    "set --start --duration, an event with no end: the end given"
+event "$cals/Default/three.ics" three-1 Three \
+    :20261110T090000Z :20261110T094500Z
+cal set three-1 --start '2026-11-10 11:00'
+check_in "$(cat "$cals/Default/three.ics")" "DTEND;TZID=UTC:20261110T114500" \
+    "set --start, an event with an end: its 45 minutes kept"
+cal add -S Hour --start '2026-11-26 12:00'
+check_in "$(cat "$(grep -l '^SUMMARY:Hour' "$cals/Default"/*.ics)")" \
+    "DTEND;TZID=UTC:20261126T130000" "add --start alone: an hour long"
+
+# Times around a change of clocks, and floating times (no zone: the
+# wall clock wherever read), in Europe/Paris.
+# dtend FILE — the DTEND line of FILE, its name left out.
+dtend() {
+    sed -n 's/^DTEND\(.*\)\r$/\1/p' "$1"
+}
+if [ -f "$zi/Europe/Paris" ]; then
+    export TZ=Europe/Paris
+    event "$cals/Default/float.ics" float-1 Floating \
+        :20261113T090000 :20261113T100000
+    cal set float-1 --duration 30m
+    check_eq "$(dtend "$cals/Default/float.ics")" ":20261113T093000" \
+        "set --duration, a floating start: the end floating too"
+    cal set float-1 --end '2026-11-13 10:15'
+    check_eq "$(dtend "$cals/Default/float.ics")" ":20261113T101500" \
+        "set --end, a floating start: the end floating too"
+
+    {
+        printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n'
+        printf 'UID:dst-1\r\nSUMMARY:Retreat\r\n'
+        printf 'DTSTART;TZID=Europe/Paris:20261024T100000\r\n'
+        printf 'DURATION:P1D\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n'
+    } > "$cals/Default/dst.ics"
+    cal -f 2026-10-24 -t 2026-10-26 list '^retreat$'
+    check_eq "$out" "2026-10-24 10:00..2026-10-25 10:00	Retreat	dst-1" \
+        "list, DURATION:P1D across a change of clocks: a calendar day"
+    cal set dst-1 --start '2026-10-24 11:00'
+    check_eq "$(dtend "$cals/Default/dst.ics")" \
+        ";TZID=Europe/Paris:20261025T110000" \
+        "set --start, DURATION:P1D across a change of clocks: a calendar day"
+
+    cal add -S Gap --start '2026-03-29 02:30'
+    check_rc 2 "add --start, a time the clocks skip: exit 2"
+    check_in "$err" "no such local time" \
+        "add --start, a time the clocks skip: said so"
+    check_not_in "$(verbs)" "PUT" "add --start, a time the clocks skip: nothing stored"
+    export TZ=UTC
+else
+    pass "skipped: no $zi/Europe/Paris here"
+fi
+
 # --- credentials -----------------------------------------------------------
 
 printf 'machine 127.0.0.1 login netrc@example.org password fromfile\n' \
