@@ -77,9 +77,10 @@ fi
 
 input=$1
 output=${2:--}
-# gs reads a leading - as an option, and has no -- to say otherwise.
+# gs reads a leading - as an option, and a leading @ as a file of
+# arguments, and has no -- to say otherwise.
 case $input in
--*) input=./$input ;;
+-* | @*) input=./$input ;;
 esac
 dpi=${3:-72}
 

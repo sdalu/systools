@@ -288,8 +288,9 @@ is never kept. The copy is `cat`, not `mv`: a new file gets the umask's
 mode rather than the temporary file's 0600, and an existing one keeps its
 own. Writing the output over the input is refused outright, symlinks
 included, because Ghostscript would read the file it is truncating.
-Ghostscript has no `--`, so an input named `-x.pdf` is passed as
-`./-x.pdf`.
+Ghostscript has no `--`, and reads an argument starting with `@` as a
+file of arguments, so an input named `-x.pdf` or `@x.pdf` is passed as
+`./-x.pdf` or `./@x.pdf`.
 
 
 ## is-docked: three signals, read where each system keeps them

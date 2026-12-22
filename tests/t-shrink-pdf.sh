@@ -67,6 +67,11 @@ check_rc 0 "an input named -x.pdf is accepted after --"
     $SH "$top/bin/shrink-pdf" -- -x.pdf out.pdf 2> /dev/null)
 check_eq "$(sed -n '$p' "$GS_ARGV")" "./-x.pdf" \
     "a relative input starting with - reaches gs as ./-x.pdf, not an option"
+printf '%%PDF-1.4 at\n' > "$tmp/d/@in.pdf"
+(cd "$tmp/d" && rm -f -- "$GS_ARGV" &&
+    $SH "$top/bin/shrink-pdf" @in.pdf out.pdf 2> /dev/null)
+check_eq "$(sed -n '$p' "$GS_ARGV")" "./@in.pdf" \
+    "a relative input starting with @ reaches gs as ./@in.pdf, not an arguments file"
 
 ln -s in.pdf "$tmp/d/link.pdf"
 for target in "$infile" "$tmp/d/link.pdf"; do
