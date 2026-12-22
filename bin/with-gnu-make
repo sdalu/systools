@@ -14,9 +14,11 @@
 #
 # Shims are only put on PATH where they are needed: on a GNU/Linux
 # userland where `make` is already GNU make and `gcc` exists, the command
-# is exec'd unchanged.  Each shim has a directory of its own under
-# SHIM_DIR, and none is ever removed: a run still going may be using it,
-# and one not on PATH shadows nothing.
+# is exec'd unchanged.  Each shim lives in SHIM_DIR/NAME.d/KEY/NAME, KEY
+# being a checksum of its target: runs naming different targets never
+# rewrite each other's shim, and runs naming the same one write the same
+# content.  None is ever removed: a run still going may be using it, and
+# one not on PATH shadows nothing.
 set -eu
 
 : "${GNU_MAKE:=gmake}"
@@ -53,12 +55,12 @@ is_gnu_make() {
 }
 
 # write_shim name target — a #!/bin/sh trampoline execing an absolute
-# path, as $SHIM_DIR/name.d/name, a directory that holds only it.  A
+# path, as $SHIM_DIR/name.d/KEY/name, a directory that holds only it.  A
 # relative target (bash and dash keep `command -v ./gmake` as given) is
 # taken from the current directory: the shim runs from the build's.
 # shellcheck disable=SC3043  # `local` is supported by every shell we target
 write_shim() {
-    local name target tmp
+    local name target tmp key dir
     name=$1
     target=$2
     case "$target" in
@@ -69,13 +71,18 @@ write_shim() {
         *\'*) err "refusing to shim a path containing a quote: $target" ;;
         "$SHIM_DIR"/*) err "shim target is itself a shim: $target" ;;
     esac
-    mkdir -p -- "$SHIM_DIR/$name.d"
-    tmp=$(mktemp -- "$SHIM_DIR/$name.d/.$name.XXXXXX")
+    # One directory per target: a run naming another target would
+    # otherwise replace this shim under a build still using it.
+    key=$(printf '%s' "$target" | cksum)
+    key=${key%% *}
+    dir=$SHIM_DIR/$name.d/$key
+    mkdir -p -- "$dir"
+    tmp=$(mktemp -- "$dir/.$name.XXXXXX")
     printf '#!/bin/sh\nexec '\''%s'\'' "$@"\n' "$target" > "$tmp"
     chmod 755 "$tmp"
     # mv is atomic: a concurrent run never sees a half-written shim.
-    mv -f -- "$tmp" "$SHIM_DIR/$name.d/$name"
-    PATH=$SHIM_DIR/$name.d:$PATH
+    mv -f -- "$tmp" "$dir/$name"
+    PATH=$dir:$PATH
 }
 
 [ $# -gt 0 ] || { usage >&2; exit 2; }

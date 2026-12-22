@@ -22,12 +22,14 @@ PATH=$tmp/bsd:$base
 run with-gnu-make sh -c 'make --version'
 check_rc 0 "make is not GNU: runs the command"
 check_eq "$out" "GNU Make 4.4.1" "make is not GNU: the command's make is gmake"
-check_eq "$(sed -n 2p "$SHIM_DIR/make.d/make")" "exec '$tmp/gnu/gmake' \"\$@\"" \
+run with-gnu-make sh -c 'command -v make'
+shim_a=$out
+check_eq "$(sed -n 2p "$shim_a")" "exec '$tmp/gnu/gmake' \"\$@\"" \
     "make is not GNU: the shim execs gmake by absolute path"
 
 # A shim left by an earlier run must not shadow a make that is now GNU,
 # whether or not the gcc half puts a shim of its own on PATH.
-printf '#!/bin/sh\necho STALE\n' > "$SHIM_DIR/make.d/make"
+printf '#!/bin/sh\necho STALE\n' > "$shim_a"
 PATH=$tmp/gnu:$base
 run with-gnu-make sh -c 'make --version'
 check_rc 0 "make is GNU: runs the command"
@@ -56,6 +58,25 @@ check_eq "$first_rc $(cat "$tmp/first.out")" "0 GNU Make 4.4.1" \
     "two runs at once: the second leaves the first's make shim in place"
 PATH=$base
 
+# Runs naming different GNU_MAKE keep separate shims: the first run's shim
+# still execs its own target after a second run has put another in place.
+# The shim's content is read, so the check does not depend on the host.
+mkdir -p "$tmp/gnu2"
+cp "$tmp/gnu/gmake" "$tmp/gnu2/gmake"
+PATH=$tmp/bsd:$base
+export GNU_MAKE="$tmp/gnu/gmake"
+run with-gnu-make sh -c 'command -v make'
+first_shim=$out
+export GNU_MAKE="$tmp/gnu2/gmake"
+run with-gnu-make sh -c 'command -v make'
+second_shim=$out
+export GNU_MAKE="$tmp/gnu/gmake"
+check_eq "$(sed -n 2p "$first_shim")" "exec '$tmp/gnu/gmake' \"\$@\"" \
+    "two GNU_MAKE: the first run's shim still execs its own target"
+check_eq "$(sed -n 2p "$second_shim")" "exec '$tmp/gnu2/gmake' \"\$@\"" \
+    "two GNU_MAKE: the second run's shim execs its own target"
+PATH=$base
+
 PATH=$tmp/bsd:$base
 export GNU_MAKE="$tmp/none"
 run with-gnu-make true
@@ -75,7 +96,7 @@ PATH=$base
 # A relative SHIM_DIR is taken from the current directory; a relative
 # XDG_CACHE_HOME is ignored, as the XDG spec has it, for ~/.cache.
 # shellcheck disable=SC2016  # $PATH is the inner shell's
-shim_entry='printf "%s\n" "$PATH" | tr : "\n" | grep make.d'
+shim_entry='printf "%s\n" "$PATH" | tr : "\n" | grep make.d | sed "s,\\(make\\.d\\).*,\\1,"'
 was=$(pwd)
 was_home=$HOME
 mkdir -p "$tmp/work"
@@ -105,7 +126,8 @@ run with-gnu-make sh -c 'cd / && make --version'
 check_rc 0 "a relative GNU_MAKE: exit 0"
 check_eq "$out" "GNU Make 4.4.1" \
     "a relative GNU_MAKE: the shim found from another directory"
-check_in "$(sed -n 2p "$SHIM_DIR/make.d/make")" "exec '/" \
+run with-gnu-make sh -c 'command -v make'
+check_in "$(sed -n 2p "$out")" "exec '/" \
     "a relative GNU_MAKE: the shim's target absolute"
 export GNU_MAKE="$tmp/gnu/gmake"
 PATH=$base

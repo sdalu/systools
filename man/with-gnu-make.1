@@ -40,7 +40,9 @@ file.
 .Nm
 writes shims, small scripts that run the real tool by its full path,
 each into a directory of its own under
-.Ev SHIM_DIR
+.Ev SHIM_DIR ,
+named for a checksum of the tool's full path, so that runs naming
+different tools never replace each other's shims,
 that it puts first on
 .Ev PATH ,
 then replaces itself with the command, so that any build the command
@@ -91,10 +93,11 @@ instead of
 A relative path is taken from the current directory.
 .It Ev SHIM_DIR
 The directory of the shims' directories,
-.Pa make.d
+.Pa make.d/ Ns Ar key
 and
-.Pa gcc.d ,
-instead of
+.Pa gcc.d/ Ns Ar key ,
+.Ar key
+being the checksum of the target's path, instead of
 .Pa ${XDG_CACHE_HOME:-~/.cache}/with-gnu-make/bin .
 A relative
 .Ev SHIM_DIR
