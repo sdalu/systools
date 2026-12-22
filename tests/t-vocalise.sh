@@ -308,6 +308,140 @@ rm -f -- "$HOME/.config/aichat/config.yaml"
 # shellcheck disable=SC2090
 export OVH_AI_TOKEN='tok.EN-123_x'
 
+# A failed encode leaves an existing -o file as it was; a good one is
+# written over it, and the file keeps its mode. This ffmpeg truncates
+# its output and fails.
+saved_path=$PATH
+mkdir -p "$tmp/badff"
+# shellcheck disable=SC2016  # the script's own expansions
+printf '%s\n' '#!/bin/sh' 'for out; do :; done' ': > "$out"' 'exit 1' \
+    > "$tmp/badff/ffmpeg"
+chmod +x "$tmp/badff/ffmpeg"
+printf 'previous\n' > "$tmp/keep.mp3"
+export PATH="$tmp/badff:$PATH"
+say -o "$tmp/keep.mp3" 'Hi.'
+export PATH="$saved_path"
+check_rc 1 "a failed encode: exit 1"
+check_eq "$(cat "$tmp/keep.mp3")" previous \
+    "a failed encode: the existing -o file left as it was"
+chmod 640 "$tmp/keep.mp3"
+say -o "$tmp/keep.mp3" 'Hi.'
+check_eq "$(head -c 7 "$tmp/keep.mp3")" "FFMPEG:" \
+    "a good encode: written over the existing -o file"
+# shellcheck disable=SC2012  # ls -l is the portable way to read a mode
+check_eq "$(ls -l "$tmp/keep.mp3" | cut -c 1-10)" "-rw-r-----" \
+    "a good encode: the existing -o file keeps its mode"
+
+# -f names the container ffmpeg writes, to a file as to stdout, whatever
+# -o's extension says; ffmpeg's own name where it differs from -f's.
+say -f mp3 -o "$tmp/speech" 'Hi.'
+check_in "$(cat "$FFMPEG_LOG")" "-f mp3 " \
+    "-f mp3 -o speech: the mp3 muxer, with no extension to guess from"
+check_eq "$(head -c 7 "$tmp/speech")" "FFMPEG:" "-f mp3 -o speech: written"
+say -f mp3 -o "$tmp/x.wav" 'Hi.'
+check_in "$(cat "$FFMPEG_LOG")" "-f mp3 " \
+    "-f mp3 -o x.wav: the mp3 muxer, not the extension's"
+say -f aac -o - 'Hi.'
+check_in "$(cat "$FFMPEG_LOG")" "-f adts -" "-f aac to stdout: the adts muxer"
+say -o "$tmp/x.m4a" 'Hi.'
+check_in "$(cat "$FFMPEG_LOG")" "-f ipod " "-o x.m4a: the ipod muxer"
+
+# A relative -o with a colon is a file, not an ffmpeg protocol. This
+# ffmpeg refuses such a name, as the real one does.
+mkdir -p "$tmp/protoff"
+# shellcheck disable=SC2016  # the script's own expansions
+printf '%s\n' '#!/bin/sh' 'for a; do' '    case $a in' \
+    '        -*|/*|./*) ;;' \
+    '        *:*) printf "%s: Protocol not found\n" "$a" >&2; exit 1 ;;' \
+    '    esac' 'done' "exec '$fakes/ffmpeg' \"\$@\"" > "$tmp/protoff/ffmpeg"
+chmod +x "$tmp/protoff/ffmpeg"
+here=$(pwd)
+cd -- "$tmp" || exit 1
+export PATH="$tmp/protoff:$PATH"
+say -o a:b.mp3 'Hi.'
+export PATH="$saved_path"
+cd -- "$here" || exit 1
+check_rc 0 "-o a relative name with a colon: succeeds"
+check_eq "$(head -c 7 "$tmp/a:b.mp3")" "FFMPEG:" \
+    "-o a relative name with a colon: that file written"
+
+# A backslash in a voice's name is a backslash: -v finds the voice, and
+# the announce line shows it as it is.
+mkdir -p "$tmp/bs"
+: > "$tmp/bs/fr_FR-a\\tb-medium.onnx"
+printf '{}\n' > "$tmp/bs/fr_FR-a\\tb-medium.onnx.json"
+export PIPER_VOICE_PATH="$tmp/bs"
+say -E piper -l fr -v 'a\tb' -o "$wav" 'Bonjour.'
+check_rc 0 "-v a short name with a backslash: found"
+say -E piper -v "$tmp/bs/fr_FR-a\\tb-medium.onnx" -o "$wav" 'Bonjour.'
+check_in "$err" '(piper, fr_FR-a\tb-medium.onnx)' \
+    "a backslash in the voice file: announced as it is"
+export PIPER_VOICE_PATH="$tmp/voices"
+
+# -d with no -l is about every language, and says so.
+# shellcheck disable=SC2089,SC2090  # the quotes are the JSON index's
+CURL_BODY='{"fr_FR-siwis-medium": {"key": "fr_FR-siwis-medium"}}'
+# shellcheck disable=SC2090
+export CURL_BODY PIPER_VOICE_PATH="$tmp/pv1"
+run vocalise -E piper -d
+check_in "$err" "every piper voice, in every language, is already installed" \
+    "-d, no -l, all installed: every language"
+check_not_in "$err" "for en" "-d, no -l, all installed: not English"
+# shellcheck disable=SC2090  # the quotes are the JSON index's
+export CURL_BODY='{}'
+run vocalise -E piper -d
+check_rc 1 "-d, no -l, nothing published: exit 1"
+check_in "$err" "no piper voice published in any language" \
+    "-d, no -l, nothing published: every language"
+unset CURL_BODY
+export PIPER_VOICE_PATH="$tmp/voices"
+
+# espeak-ng speaks no slower than 80 words a minute (46%): below that it
+# speaks at 80 and ffmpeg slows the audio the rest of the way.
+say -l fr -s 0.25 -o "$wav" 'Lent.'
+check_in "$(cat "$ESPEAK_LOG")" "-s 80" "espeak -s 0.25: spoken at its floor, 80 wpm"
+check_in "$(cat "$FFMPEG_LOG")" "atempo=0.5469" \
+    "espeak -s 0.25: slowed by ffmpeg to 43.75 wpm"
+say -l fr -s 45% -o "$wav" 'Lent.'
+check_in "$(cat "$FFMPEG_LOG")" "atempo=0.9844" "espeak -s 45%: slowed by ffmpeg"
+say -l fr -s 46% -o "$wav" 'Lent.'
+check_in "$(cat "$ESPEAK_LOG")" "-s 80" "espeak -s 46%: 80 wpm"
+check_not_in "$(cat "$FFMPEG_LOG")" "atempo" "espeak -s 46%: not slowed"
+say -l fr -s 1.5 -o "$wav" 'Vite.'
+check_in "$(cat "$ESPEAK_LOG")" "-s 262" "espeak -s 1.5: still 262 wpm"
+check_not_in "$(cat "$FFMPEG_LOG")" "atempo" "espeak -s 1.5: not slowed"
+mkdir -p "$tmp/pslow"
+: > "$tmp/pslow/fr_FR-siwis-medium.onnx"
+printf '{}\n' > "$tmp/pslow/fr_FR-siwis-medium.onnx.json"
+export PIPER_VOICE_PATH="$tmp/pslow"
+: > "$PIPER_LOG"
+say -E piper -l fr -s 0.25 -o "$wav" 'Lent.'
+export PIPER_VOICE_PATH="$tmp/voices"
+check_in "$(cat "$PIPER_LOG")" "--length-scale 4.0000" "piper -s 0.25: length scale 4"
+check_not_in "$(cat "$FFMPEG_LOG")" "atempo" "piper -s 0.25: not slowed by ffmpeg"
+# Without ffmpeg, refused before espeak speaks. An ffmpeg in /bin or
+# /usr/bin cannot be hidden.
+mkdir -p "$tmp/noff"
+for f in "$fakes"/*; do
+    [ "${f##*/}" = ffmpeg ] || ln -sf "$f" "$tmp/noff/"
+done
+# $SH may live outside /bin and /usr/bin (bash on FreeBSD), and so may
+# awk (a directory put first on PATH, where /usr/bin's cannot be run).
+ln -sf "$(command -v "${SH%% *}")" "$tmp/noff/"
+ln -sf "$(command -v awk)" "$tmp/noff/"
+PATH=$tmp/noff:/bin:/usr/bin
+if command -v ffmpeg > /dev/null; then
+    PATH=$saved_path
+    pass "espeak -s 0.25, no ffmpeg: skipped, this host has one in /bin or /usr/bin"
+else
+    say -l fr -s 0.25 -o "$wav" 'Lent.'
+    PATH=$saved_path
+    check_rc 1 "espeak -s 0.25, no ffmpeg: exit 1"
+    check_in "$err" "espeak cannot speak slower than 46% without ffmpeg" \
+        "espeak -s 0.25, no ffmpeg: said so"
+    check_not_in "$(cat "$ESPEAK_LOG")" "-w " "espeak -s 0.25, no ffmpeg: espeak not run"
+fi
+
 for args in '-A bogus' '-E bogus' '-r 7000' '-r abc' '-b x' '-f flac -b 9' \
     '-s 3' '-s abc' '-z'; do
     # shellcheck disable=SC2086  # each case is a word list

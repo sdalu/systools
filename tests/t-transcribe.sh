@@ -184,6 +184,47 @@ for args in "-f srtx $clip" "-o $tmp/o $clip $clip" "-p $long $clip" '' \
     check_rc 2 "refuses [${args%% *}] as a usage error"
     check_eq "$(argv)" "" "refuses [${args%% *}]: curl not run"
 done
+# A relative name with a colon is a file, not an ffmpeg protocol: it
+# reaches ffmpeg as ./name.
+here=$(pwd)
+cp -- "$clip" "$tmp/a:b.wav"
+cd -- "$tmp" || exit 1
+tr_ -q a:b.wav
+cd -- "$here" || exit 1
+check_rc 0 "a relative name with a colon: succeeds"
+check_in "$(cat "$FFMPEG_LOG")" "-i ./a:b.wav " \
+    "a relative name with a colon: ffmpeg reads ./a:b.wav, not a protocol"
+
+# A backslash in a file name is announced as it is, not as an escape.
+cp -- "$clip" "$tmp/a\\tb.wav"
+tr_ "$tmp/a\\tb.wav"
+check_in "$err" 'a\tb.wav (whisper-large-v3)' \
+    "a backslash in the name: announced as it is"
+
+# A named pipe can be read once: it is staged first and the staged copy
+# probed, so the probe does not drain it. This ffprobe reads its input,
+# as the real one does; a hang is cut short by timeout.
+mkdir -p "$tmp/drain"
+# shellcheck disable=SC2016  # the script's own expansions
+printf '%s\n' '#!/bin/sh' 'for a; do :; done' 'cat -- "$a" > /dev/null' \
+    'printf "2\n"' > "$tmp/drain/ffprobe"
+chmod +x "$tmp/drain/ffprobe"
+mkfifo "$tmp/fifo"
+saved_path=$PATH
+saved_sh=$SH
+export PATH="$tmp/drain:$PATH"
+printf 'RIFF....' > "$tmp/fifo" &
+writer=$!
+SH="timeout 10 $SH"
+tr_ "$tmp/fifo"
+SH=$saved_sh
+# A run that never opened the pipe leaves the writer blocked on it.
+kill "$writer" 2> /dev/null
+export PATH="$saved_path"
+check_rc 0 "a named pipe: succeeds"
+check_eq "$out" "hello world" "a named pipe: transcribed"
+check_in "$err" "fifo - 2.0 s audio" "a named pipe: the staged copy's duration"
+
 run transcribe -M
 check_eq "$out" "whisper-large-v3" "-M: the model these flags select"
 run transcribe -h

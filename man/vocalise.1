@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt VOCALISE 1
 .Os
 .Sh NAME
@@ -296,6 +296,33 @@ or any other extension ffmpeg can mux.
 Without it the format is the extension of
 .Fl o ,
 and WAV when there is none.
+The format names the container ffmpeg writes, to a file as to stdout,
+whatever the extension of
+.Fl o
+says; where ffmpeg's muxer has another name it is used:
+.Ql aac
+is
+.Ql adts ,
+.Ql m4a
+and
+.Ql m4b
+are
+.Ql ipod ,
+.Ql wma
+is
+.Ql asf ,
+.Ql mka
+is
+.Ql matroska ,
+.Ql aif
+is
+.Ql aiff ,
+and
+.Ql oga
+and
+.Ql vorbis
+are
+.Ql ogg .
 .It Fl h
 Print the usage, with the voice path and where the credentials are
 read from, and exit.
@@ -330,6 +357,10 @@ Write the audio to
 .Ar file ,
 or to stdout when it is
 .Ql - .
+The file is written only once the audio is complete and encoded, so a
+failed run leaves an existing one as it was; written over, it keeps
+its mode.
+A name with a colon is a file, never an ffmpeg protocol.
 .It Fl p
 Play the audio.
 With
@@ -352,6 +383,10 @@ text rather than markup of one's own, words per minute on espeak-ng,
 and the length scale on piper, so the same
 .Fl s
 means the same everywhere.
+espeak-ng goes no lower than 80 words per minute (46%), so below that
+the audio is spoken at 80 and slowed the rest of the way by
+.Xr ffmpeg 1 ,
+its pitch kept; without ffmpeg such a speed is refused on espeak-ng.
 .It Fl v Ar voice
 The voice, as the engine names it.
 On riva its language prefix is optional, so
@@ -452,8 +487,9 @@ of the client named
 The text was spoken, written, listed or downloaded.
 .It 1
 A failure: no engine can speak the language, an unknown voice, no
-token, no encoder for the format, no working audio output, or an error
-from the API, whose answer is shown on stderr.
+token, no encoder for the format, no working audio output, a speed
+below 46% on espeak-ng without ffmpeg, or an error from the API, whose
+answer is shown on stderr.
 .It 2
 A usage error: an unknown engine or output, a speed, rate or
 .Fl b

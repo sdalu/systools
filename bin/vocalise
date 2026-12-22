@@ -70,6 +70,9 @@ readonly rate_max=48000
 readonly speed_min=25
 readonly speed_max=250
 readonly espeak_wpm=175
+# espeak-ng's own floor, and the speed it is reached at from 175.
+readonly espeak_wpm_min=80
+readonly espeak_speed_min=46
 
 # Set VOCALISE_ENGINE=local in a shell profile to make offline the
 # standing default; -E still overrides it per call.
@@ -120,6 +123,7 @@ piper_model=
 rate=$default_rate
 rate_given=no
 speed=
+tempo=
 format=
 bitrate=
 kbps=
@@ -193,7 +197,10 @@ ${pad}[-s speed] [-p] [-L] [-q] [-o file] [text...]
              without ffmpeg keep their own rate and say so
   -s speed   speaking rate, as a multiplier (0.8) or a percentage
              (80%), $speed_min-$speed_max%. On riva this wraps the text
-             in SSML, so pass plain text with it, not your own markup
+             in SSML, so pass plain text with it, not your own markup.
+             espeak-ng goes no lower than $espeak_wpm_min wpm
+             ($espeak_speed_min%); below that ffmpeg slows its audio,
+             pitch kept, and without ffmpeg the speed is refused
   -f format  output format: wav (default), flac, mp3, ogg, opus, or
              any other extension ffmpeg can mux. Without -f the format
              comes from -o's extension, and wav when there is neither.
@@ -425,11 +432,13 @@ char_count() {
     printf '%s\n' $((n))
 }
 
-# A path that can never be read as an option by a tool lacking "--".
+# A path that can never be read as an option by a tool lacking "--", nor
+# by ffmpeg as a protocol: every relative path starts with "./", so
+# "-x.wav" is no option and "a:b.wav" is no "a:" URL.
 safe_path() {
     case $1 in
-        -*) printf '%s\n' "./$1" ;;
-        *)  printf '%s\n' "$1"   ;;
+        /*) printf '%s\n' "$1"   ;;
+        *)  printf '%s\n' "./$1" ;;
     esac
 }
 
@@ -573,7 +582,10 @@ piper_pick() {
         *-*-*) scope= ;;
         *)     scope=$language ;;
     esac
-    matches=$(piper_voices "$scope" | awk -v w="$want" '
+    # Through the environment: -v would read a backslash in the name as
+    # an escape.
+    matches=$(piper_voices "$scope" | w=$want awk '
+        BEGIN { w = ENVIRON["w"] }
         {
             path = $0
             key = path
@@ -947,6 +959,9 @@ synth_riva() {
 
 # espeak-ng has no length limit worth chunking for, so the whole text
 # goes in one call; -s is words per minute, scaled off its default.
+# espeak-ng goes no lower than $espeak_wpm_min, so a slower speed is
+# spoken there and slowed the rest of the way by ffmpeg's atempo, which
+# keeps the pitch; normalise_rate applies it.
 synth_espeak() {
     local bin wpm
     bin=$(espeak_bin)
@@ -954,6 +969,15 @@ synth_espeak() {
     if [ -n "$speed" ]; then
         wpm=$(awk -v base="$espeak_wpm" -v s="${speed%\%}" \
                   'BEGIN { printf "%d", base * s / 100 }')
+        if [ "$wpm" -lt "$espeak_wpm_min" ]; then
+            have ffmpeg ||
+                die "espeak cannot speak slower than" \
+                    "$espeak_speed_min% without ffmpeg"
+            tempo=$(awk -v base="$espeak_wpm" -v s="${speed%\%}" \
+                        -v min="$espeak_wpm_min" \
+                        'BEGIN { printf "%.4f", base * s / 100 / min }')
+            wpm=$espeak_wpm_min
+        fi
         set -- "$@" -s "$wpm"
     fi
     "$bin" "$@" </dev/null || die "$bin could not synthesise the text"
@@ -1000,12 +1024,15 @@ synth_piper() {
 normalise_rate() {
     local actual
     actual=$(wav_rate "$tmpdir/engine.wav")
-    if [ "$actual" = "$rate" ]; then
+    if [ "$actual" = "$rate" ] && [ -z "$tempo" ]; then
         mv -- "$tmpdir/engine.wav" "$tmpdir/out.wav"
     elif command -v ffmpeg >/dev/null 2>&1; then
-        ffmpeg -loglevel error -y -i "$tmpdir/engine.wav" \
-            -ar "$rate" -ac 1 "$tmpdir/out.wav" </dev/null ||
-            die "ffmpeg could not resample to $rate Hz"
+        # A tempo is set only where ffmpeg was found (synth_espeak).
+        set -- -loglevel error -y -i "$tmpdir/engine.wav"
+        [ -z "$tempo" ] || set -- "$@" -filter:a "atempo=$tempo"
+        ffmpeg "$@" -ar "$rate" -ac 1 "$tmpdir/out.wav" </dev/null ||
+            die "ffmpeg could not resample to $rate Hz" \
+                "${tempo:+at tempo $tempo}"
     else
         [ "$rate_given" = no ] ||
             warn "no ffmpeg: keeping the engine's own $actual Hz"
@@ -1319,29 +1346,42 @@ ffmpeg_codec() {
     esac
 }
 
-# Writing to a pipe leaves ffmpeg no extension to guess from, so the
-# muxer is named explicitly.
+# The format names the container, so the muxer is always named: a pipe
+# has no extension for ffmpeg to guess from, a file may have none, and
+# -f mp3 -o x.wav is an mp3. ffmpeg's own name where it differs from
+# the extension's.
 ffmpeg_muxer() {
     case $1 in
         ogg|oga|vorbis) printf 'ogg\n' ;;
+        aac)            printf 'adts\n' ;;
+        m4a|m4b)        printf 'ipod\n' ;;
+        wma)            printf 'asf\n' ;;
+        mka)            printf 'matroska\n' ;;
+        aif|aiff)       printf 'aiff\n' ;;
         *)              printf '%s\n' "$1" ;;
     esac
 }
 
-# dest is a path, or "-" for stdout. The encoders' own diagnostics are
-# left on stderr: when libvorbis refuses a bitrate, that message is the
-# useful part.
+# The finished audio onto the -o file. cp writes into an existing file,
+# which keeps its mode and its links; a new one gets the umask's mode.
+place() {
+    cp -- "$1" "$(safe_path "$2")" || die "could not write $2"
+}
+
+# dest is a path, or "-" for stdout. A path is encoded into tmpdir
+# first and copied over it only once the encoder has succeeded, so a
+# failed encode leaves an existing file as it was. The encoders' own
+# diagnostics are left on stderr: when libvorbis refuses a bitrate, that
+# message is the useful part.
 transcode() {
     local dest out src codec tool
     src=$tmpdir/out.wav
     dest=$1
-    # "-" means stdout to all of these. Anything else is a filename,
-    # and lame and opusenc take it as a bare operand, where a leading
-    # dash would be read as options.
+    # "-" means stdout to all of these.
     if [ "$dest" = - ]; then
         out=-
     else
-        out=$(safe_path "$dest")
+        out=$tmpdir/encoded
     fi
     tool=$(encoder_for "$format")
     [ -n "$tool" ] ||
@@ -1358,11 +1398,7 @@ transcode() {
                 flac:*)   set -- "$@" -compression_level "$kbps" ;;
                 *:*)      set -- "$@" -b:a "${kbps}k" ;;
             esac
-            if [ "$dest" = - ]; then
-                set -- "$@" -f "$(ffmpeg_muxer "$format")" -
-            else
-                set -- "$@" "$out"
-            fi
+            set -- "$@" -f "$(ffmpeg_muxer "$format")" "$out"
             ffmpeg "$@" </dev/null ;;
         lame)
             set -- --quiet
@@ -1385,6 +1421,7 @@ transcode() {
                 flac "$@" -o "$out" "$src"
             fi ;;
     esac || die "$tool could not write $format"
+    [ "$dest" = - ] || place "$out" "$dest"
 }
 
 # Is there any tool on this machine that can drive this output?
@@ -1462,8 +1499,7 @@ emit() {
         if [ "$1" = - ]; then
             cat -- "$tmpdir/out.wav"
         else
-            cp -- "$tmpdir/out.wav" "$(safe_path "$1")" ||
-                die "could not write $1"
+            place "$tmpdir/out.wav" "$1"
         fi
     else
         transcode "$1"
@@ -1483,9 +1519,14 @@ announce() {
         coding=", $format${kbps:+ ${kbps}k}"
         [ "$format" != flac ] || coding=", $format${kbps:+ -$kbps}"
     fi
-    summary=$(awk -v chars="$1" -v work="$2" -v detail="$3" \
-                  -v bytes="$bytes" -v rate="$rate" -v coding="$coding" '
+    # The words reach awk through the environment: -v would read a
+    # backslash in a voice's name as an escape.
+    summary=$(work=$2 detail=$3 coding=$coding awk -v chars="$1" \
+                  -v bytes="$bytes" -v rate="$rate" '
         BEGIN {
+            work = ENVIRON["work"]
+            detail = ENVIRON["detail"]
+            coding = ENVIRON["coding"]
             secs = bytes / 2 / rate
             # Under a minute, m:ss truncates: 0.94 s of audio reads
             # as 0:00, which says "nothing came out" when something
@@ -1596,11 +1637,13 @@ main() {
                     die "say which engine to download from: -E piper"
                 if [ "$language_given" = yes ]; then
                     remote_voices "$engine" "$language" > "$tmpdir/all"
+                    scope="for $language"
                 else
                     remote_voices "$engine" '' > "$tmpdir/all"
+                    scope='in any language'
                 fi
                 [ -s "$tmpdir/all" ] ||
-                    die "no $engine voice published for $language"
+                    die "no $engine voice published $scope"
                 # Drop what is already installed before counting, so
                 # the announced size is the size of the download and
                 # not of the collection.
@@ -1611,9 +1654,13 @@ main() {
                 done < "$tmpdir/all"
                 mv -- "$tmpdir/wanted" "$tmpdir/all"
                 if [ ! -s "$tmpdir/all" ]; then
-                    [ "$quiet" = yes ] ||
+                    if [ "$quiet" = no ] && [ "$language_given" = yes ]; then
                         warn "every $engine voice for $language is" \
                              "already installed"
+                    elif [ "$quiet" = no ]; then
+                        warn "every $engine voice, in every language, is" \
+                             "already installed"
+                    fi
                     exit 0
                 fi
                 announce_bulk

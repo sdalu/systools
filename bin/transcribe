@@ -272,11 +272,13 @@ char_count() {
     printf '%s\n' $((n))
 }
 
-# A path that can never be read as an option by a tool lacking "--".
+# A path that can never be read as an option by a tool lacking "--", nor
+# by ffmpeg as a protocol: every relative path starts with "./", so
+# "-x.wav" is no option and "a:b.wav" is no "a:" URL.
 safe_path() {
     case $1 in
-        -*) printf '%s\n' "./$1" ;;
-        *)  printf '%s\n' "$1"   ;;
+        /*) printf '%s\n' "$1"   ;;
+        *)  printf '%s\n' "./$1" ;;
     esac
 }
 
@@ -339,14 +341,19 @@ duration_of() {
 }
 
 # Announced on stderr so it never lands in a redirected transcript.
+# $1 is the name as given, $2 the staged copy: the duration is read from
+# that copy, because a named pipe or a <(...) can be read only once.
+# The name and the model reach awk through the environment, where -v
+# would read a backslash in them as an escape.
 announce() {
     local seconds rate summary
     [ "$quiet" = no ] || return 0
-    seconds=$(duration_of "$1" || true)
+    seconds=$(duration_of "$2" || true)
     rate=$(rate_for "$model")
-    summary=$(awk -v name="$1" -v secs="$seconds" -v rate="$rate" \
-                  -v model="$model" '
+    summary=$(name=$1 model=$model awk -v secs="$seconds" -v rate="$rate" '
         BEGIN {
+            name = ENVIRON["name"]
+            model = ENVIRON["model"]
             if (secs == "") { printf "%s (%s)", name, model; exit }
             # Under a minute, m:ss truncates: 0.94 s of audio reads
             # as 0:00, which says "nothing came out" when something
@@ -493,8 +500,8 @@ main() {
     for file do
         [ -r "$file" ] || die "cannot read $file"
         n=$((n + 1))
-        announce "$file"
         audio=$(stage "$file" "$n")
+        announce "$file" "$audio"
         if [ -n "$output" ]; then
             # Redirecting straight onto $output truncated it before the
             # request was made, so a failed run destroyed the previous

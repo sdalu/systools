@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt TRANSCRIBE 1
 .Os
 .Sh NAME
@@ -49,6 +49,13 @@ smaller; without ffmpeg, or with
 the file is sent as it is.
 Either way the file is staged in a temporary directory first, so that
 an odd character in its name never reaches curl's form parsing.
+The length is measured on the staged copy, so a named pipe or a
+process substitution, which can be read only once, is read by the
+conversion alone; with
+.Fl n
+it is not converted, and needs
+.Fl q .
+A name with a colon is a file, never an ffmpeg protocol.
 .Ss Credentials
 The API token is the first found of:
 .Bl -enum -compact
