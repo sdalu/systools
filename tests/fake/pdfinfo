@@ -1,0 +1,25 @@
+#!/bin/sh
+# pdfinfo: with -box, the CropBox of each page from -f to -l, as
+# "Page    N CropBox:  0.00 0.00 W H", its sizes from $PDFINFO_PAGES
+# ("595.3x841.2 ..."), else from $PDFTOPPM_PAGES.  Every call is logged to
+# $PDFINFO_LOG when it is set.
+printf '%s\n' "$*" >> "${PDFINFO_LOG:-/dev/null}"
+first=1
+last=''
+while [ "$#" -gt 1 ]; do
+    case $1 in
+    -f) first=$2 ;;
+    -l) last=$2 ;;
+    esac
+    shift
+done
+# shellcheck disable=SC2086  # a list of page sizes
+set -- ${PDFINFO_PAGES:-$PDFTOPPM_PAGES}
+last=${last:-$#}
+n=0
+for size; do
+    n=$((n + 1))
+    [ "$n" -ge "$first" ] && [ "$n" -le "$last" ] || continue
+    printf 'Page %4d CropBox: %12.2f %8.2f %8.2f %8.2f\n' \
+        "$n" 0 0 "${size%x*}" "${size#*x}"
+done

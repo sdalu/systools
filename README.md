@@ -21,7 +21,7 @@ there is nothing to build.
 | `low-priority` | run a command at the lowest priority the system allows | `nice`; `idprio` (FreeBSD) or `chrt` and `ionice` (Linux), used when present and permitted |
 | `mullvad-relays` | list Mullvad's VPN relays, selected by country, city, type, provider, ownership, DAITA or speed, as a table, every field, chosen fields for scripts, or a count per place; `-R` draws one at random, `-w` prints its WireGuard `[Peer]` section | `curl`, or FreeBSD's `fetch`, once a day |
 | `openwrt-acl` | manage the MAC accept-list of an OpenWrt SSID over ssh | `ssh` to the router; `uci`, `ubus`, `jsonfilter` and `iw` on it |
-| `pdf2jpg` | turn PDF pages into JPEGs at a pixel size, optionally under a byte cap per page, each stage done by the tool best at it | `pdftoppm`; `magick` to downsample; `cjpeg` (mozjpeg best) or `magick` to encode; `gs` for `-e gs` |
+| `pdf2jpg` | turn PDF pages into JPEGs at a pixel size, optionally under a byte cap per page, each stage done by the tool best at it | `pdftoppm`; `magick` to downsample; `cjpeg` (mozjpeg best) or `magick` to encode; `gs` and `pdfinfo` for `-e gs` |
 | `postfix-queue` | print the number of messages in each Postfix queue as InfluxDB line protocol, for telegraf; a queue that cannot be read prints nothing and fails, never a zero | `postqueue`; `jq` |
 | `pushover` | send a [Pushover](https://pushover.net/api) notification, tokens read from `~/.pushover` | `curl` |
 | `qr` | encode text as a QR code, drawn in the terminal or written as SVG, PNG, EPS or XPM | `qrencode` (4.1 or later, for its SVG options) |

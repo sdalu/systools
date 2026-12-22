@@ -6,7 +6,8 @@
 #
 # Each stage goes to the tool best at it:
 #   rasterise   pdftoppm (sharp text and vector anti-aliasing), or gs
-#               (-e gs: correct CMYK and ICC handling)
+#               (-e gs: correct CMYK and ICC handling, at a dpi set
+#               from pdfinfo's exact page size)
 #   downsample  magick, Lanczos, optionally in linear light (-L)
 #   encode      mozjpeg's cjpeg, else libjpeg's cjpeg, else magick
 # Only the tools a run needs are required.  A page is rendered once; the
@@ -81,17 +82,25 @@ pnm_dims() {
 
 # encode SRC DEST QUALITY — with the encoder this run found
 encode() {
+    local why
     case $encoder in
     magick)
+        # magick reads a % in its output path as a frame-number template:
+        # it writes to a name without one, beside DEST, moved into place.
+        partial=${2%/*}/.pdf2jpg.$$.jpg
         magick "$1" -quality "$3" -sampling-factor "$sampling" \
-            -interlace JPEG -define jpeg:optimize-coding=true -strip "$2"
+            -interlace JPEG -define jpeg:optimize-coding=true -strip \
+            "$partial" && [ -s "$partial" ] && mv -f -- "$partial" "$2" &&
+            partial=
         ;;
     *)
         "$encoder" -quality "$3" -optimize -progressive \
             -sample "$sampling" -outfile "$2" "$1"
         ;;
-    esac 2> "$tmp/encode.err" && [ -s "$2" ] ||
-        die "$encoder: $(cat "$tmp/encode.err")"
+    esac 2> "$tmp/encode.err" && [ -s "$2" ] && return
+    [ -z "$partial" ] || rm -f -- "$partial"
+    why=$(cat "$tmp/encode.err")
+    die "$encoder: ${why:-nothing written to $2}"
 }
 
 size_of() {
@@ -101,13 +110,14 @@ size_of() {
 }
 
 # The highest quality from the floor to the ceiling whose file fits the
-# cap, by binary search; the floor when none does.
+# cap, by binary search; the lowest searched when none does.
 best_quality() {
-    local low high mid best size
+    local low high mid best size lowest
     low=$floor
     high=$quality
     # -q below the floor is still the ceiling: search that one quality.
     [ "$low" -le "$high" ] || low=$high
+    lowest=$low
     best=
     while [ "$low" -le "$high" ]; do
         mid=$(((low + high) / 2))
@@ -121,22 +131,39 @@ best_quality() {
             high=$((mid - 1))
         fi
     done
-    printf '%s\n' "${best:-$floor}"
+    printf '%s\n' "${best:-$lowest}"
 }
 
-# render PAGE LONG-EDGE-PT — rasterise one page; prints the raster's path
+# The long edge of page N's crop box, in points, to the hundredth: the
+# probe's sizes are rounded up to whole points, and a dpi computed from
+# them would render a page of fractional size a pixel short of -w.
+long_edge() {
+    LC_ALL=C pdfinfo -f "$1" -l "$1" -box "$input" |
+        LC_ALL=C awk -v n="$1" '
+            $1 == "Page" && $2 == n && $3 == "CropBox:" {
+                w = $6 - $4; h = $7 - $5
+                if (w < 0) w = -w
+                if (h < 0) h = -h
+                print (w > h) ? w : h; found = 1; exit
+            }
+            END { exit !found }'
+}
+
+# render PAGE — rasterise one page; prints the raster's path
 render() {
-    local raster="$tmp/raster.$ext" dpi n="$1"
+    local raster="$tmp/raster.$ext" dpi pt n="$1"
     rm -f -- "$raster"
     case $engine in
     poppler)
-        set -- -f "$1" -l "$1" -singlefile -scale-to "$target_px" \
+        set -- -cropbox -f "$1" -l "$1" -singlefile -scale-to "$target_px" \
             -aa yes -aaVector yes
         [ "$gray" -eq 0 ] || set -- "$@" -gray
         pdftoppm "$@" "$input" "$tmp/raster" 2> "$tmp/render.err"
         ;;
     gs)
-        dpi=$(awk -v px="$max_px" -v x="$oversample" -v pt="$2" \
+        pt=$(long_edge "$n" 2> "$tmp/render.err") ||
+            die "page $n: no crop box: $(cat "$tmp/render.err")"
+        dpi=$(awk -v px="$max_px" -v x="$oversample" -v pt="$pt" \
             'BEGIN { printf "%.4f", px * 72.0 * x / pt }')
         if [ "$gray" -eq 1 ]; then
             set -- -sDEVICE=pgmraw
@@ -239,10 +266,11 @@ if [ "$#" -ne 1 ]; then
 fi
 input=$1
 # gs reads a leading - as an option (and skips it), with no -- to say
-# otherwise, and magick reads its output path so too: both are given
-# paths that cannot start with -.
+# otherwise, and a leading @ as a file of arguments; magick reads a
+# leading - in its output path as an option too: both are given paths
+# that cannot start so.
 case $input in
--*) input=./$input ;;
+-* | @*) input=./$input ;;
 esac
 case $outdir in
 -*) outdir=./$outdir ;;
@@ -292,7 +320,7 @@ fi
 
 missing=
 need="pdftoppm"
-[ "$engine" = poppler ] || need="$need gs"
+[ "$engine" = poppler ] || need="$need pdfinfo gs"
 [ "$encoder" != magick ] && [ "$resample" -eq 0 ] || need="$need magick"
 for tool in $need; do
     command -v "$tool" > /dev/null 2>&1 || missing="$missing, $tool"
@@ -301,14 +329,18 @@ done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pdf2jpg.XXXXXX") ||
     die "cannot create a temporary directory"
-trap 'rm -rf -- "$tmp"' EXIT
+partial=
+trap 'rm -rf -- "$tmp"; [ -z "$partial" ] || rm -f -- "$partial"' EXIT
 trap 'printf "%s: interrupted\n" "$prog" >&2; exit 130' INT
 trap 'exit 1' HUP TERM
 
-# Page geometry: one cheap 72 dpi bilevel pass, where 1 px is 1 pt.  It
-# handles mixed page sizes and needs no pdfinfo.
+# Page geometry: one cheap 72 dpi bilevel pass, where 1 px is 1 pt, so
+# the page count and each page's size come from the tool that renders,
+# mixed page sizes included.  Both engines render the crop box, gs with
+# -dUseCropBox, so that is the box measured; gs, which has no -scale-to,
+# takes its dpi from pdfinfo's exact size instead (long_edge).
 mkdir "$tmp/probe"
-pdftoppm -mono -r 72 "$input" "$tmp/probe/p" 2> "$tmp/probe.err" ||
+pdftoppm -cropbox -mono -r 72 "$input" "$tmp/probe/p" 2> "$tmp/probe.err" ||
     die "probe failed: $(cat "$tmp/probe.err")"
 total=0
 for f in "$tmp"/probe/p-*.pbm; do
@@ -340,9 +372,8 @@ pad=${#total}
 mkdir -p -- "$outdir"
 
 over=
-while read -r page width height; do
-    if [ "$width" -gt "$height" ]; then long=$width; else long=$height; fi
-    raster=$(render "$page" "$long")
+while read -r page _; do
+    raster=$(render "$page")
     if [ "$resample" -eq 1 ]; then
         source=$(resample "$raster")
     else

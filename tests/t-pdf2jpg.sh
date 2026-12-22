@@ -47,6 +47,10 @@ check_in "$(log "$PDFTOPPM_LOG")" "-mono -r 72 doc.pdf" "the probe: one 72 dpi b
 check_in "$(log "$PDFTOPPM_LOG")" \
     "-f 2 -l 2 -singlefile -scale-to 1200 -aa yes -aaVector yes doc.pdf" \
     "each page rendered at twice the target, anti-aliased"
+check_in "$(log "$PDFTOPPM_LOG")" "-cropbox -mono -r 72 doc.pdf" \
+    "the probe measures the crop box, the area gs renders"
+check_in "$(log "$PDFTOPPM_LOG")" "-cropbox -f 2 -l 2 -singlefile" \
+    "each page rendered from its crop box, as gs does"
 check_in "$(log "$MAGICK_LOG")" "-filter Lanczos -resize 600x600> -strip" \
     "downsampled with Lanczos to the target box"
 check_in "$(log "$CJPEG_LOG")" "-quality 92 -optimize -progressive -sample 1x1 -outfile" \
@@ -102,6 +106,14 @@ check_in "$(log "$GS_ARGV")" "-dUseCropBox
 -sDEVICE=ppmraw
 -r102.6128
 -dFirstPage=1" "-e gs: the crop box, anti-aliasing, and 600*72*2/842 dpi"
+export PDFINFO_PAGES='595.3x841.2' PDFINFO_LOG="$tmp/pdfinfo.log"
+: > "$PDFINFO_LOG"
+p2j '596x842' -w 600 -x 1 -e gs
+unset PDFINFO_PAGES
+check_in "$(log "$PDFINFO_LOG")" "-f 1 -l 1 -box doc.pdf" \
+    "-e gs: the page's exact crop box read by pdfinfo"
+check_in "$(log "$GS_ARGV")" "-r51.3552" \
+    "-e gs, a 595.3x841.2 page: 600*72/841.2 dpi, not from the rounded 842"
 p2j '596x842' -w 600 -e gs -g -i my.icc
 check_in "$(log "$GS_ARGV")" "-sDEVICE=pgmraw
 -sOutputICCProfile=my.icc
@@ -130,6 +142,17 @@ for engine in poppler gs; do
     check_eq "$(jpgs)" "./-x.jpg " "a PDF named -x.pdf, -e $engine: named -x.jpg"
 done
 rm -f -- "$tmp/w/-x.pdf" "$tmp/w/-x.jpg"
+# gs reads an argument starting with @ as a file of arguments.
+cp -- "$tmp/w/doc.pdf" "$tmp/w/@in.pdf"
+export PDFTOPPM_PAGES='596x842'
+rm -f -- "$GS_ARGV"
+(cd "$tmp/w" && run pdf2jpg -w 600 -e gs @in.pdf &&
+    printf '%s\n' "$rc" > "$tmp/result")
+check_eq "$(cat "$tmp/result")" 0 "a PDF named @in.pdf, -e gs: succeeds"
+check_eq "$(tail -n 1 "$GS_ARGV")" "./@in.pdf" \
+    "a PDF named @in.pdf, -e gs: gs given ./@in.pdf, not an arguments file"
+check_eq "$(jpgs)" "./@in.jpg " "a PDF named @in.pdf: named @in.jpg"
+rm -f -- "$tmp/w/@in.pdf" "$tmp/w/@in.jpg"
 unset GS_OUTPUT
 
 p2j '596x842' -w 600 -s 5000
@@ -141,6 +164,10 @@ p2j '596x842' -w 600 -s 5000 -q 40
 check_in "$out" "q=40  4000 bytes" "-q caps the search"
 p2j '596x842' -w 600 -s 900 -q 8
 check_in "$out" "q=8  800 bytes" "-q below the search floor is still the ceiling"
+p2j '596x842' -w 600 -s 1 -q 10
+check_rc 3 "-q below the floor, -s unreachable: exit 3"
+check_in "$out" "q=10  1000 bytes" \
+    "-q below the floor, -s unreachable: written at -q, not above it at the floor"
 p2j '596x842' -w 600 -s 5kb
 check_in "$out" "q=51  5100 bytes" "-s 5kb: kb is a unit, as 500kb in the Ruby version's help was"
 p2j '596x842' -w 600 -x 1.0
@@ -201,9 +228,31 @@ else
     p2j '596x842' -w 600 -x 1 -o -out
     PATH=$base
     check_rc 0 "no cjpeg, -o -out: succeeds"
-    check_in "$(log "$MAGICK_LOG")" "-strip ./-out/doc.jpg" \
-        "no cjpeg, -o -out: magick writes ./-out/doc.jpg"
+    check_in "$(log "$MAGICK_LOG")" "-strip ./-out/" \
+        "no cjpeg, -o -out: magick writes into ./-out"
+    check_eq "$(jpgs)" "./-out/doc.jpg " "no cjpeg, -o -out: ./-out/doc.jpg written"
     rm -rf -- "$tmp/w/-out"
+    # magick reads a % in its output path as a frame-number template.
+    PATH=$nocjpeg
+    p2j '596x842' -w 600 -x 1 -p 'My%20doc'
+    PATH=$base
+    check_rc 0 "no cjpeg, a name with %: succeeds"
+    check_eq "$(grep -e '-quality' "$MAGICK_LOG" | grep -c %)" 0 \
+        "no cjpeg, a name with %: magick's output path carries no %"
+    check_eq "$(jpgs)" "./My%20doc.jpg " "no cjpeg, a name with %: written as named"
+    # A magick that succeeds and writes nothing: the error says so.
+    mkdir -p "$tmp/mute"
+    # shellcheck disable=SC2016  # the expansions are the stand-in's own
+    printf '#!/bin/sh\nfor a; do :; done\ncase $a in *.jpg) exit 0 ;; esac\nexec %s "$@"\n' \
+        "$fakes/magick" > "$tmp/mute/magick"
+    chmod 755 "$tmp/mute/magick"
+    PATH=$tmp/mute:$nocjpeg
+    p2j '596x842' -w 600 -x 1
+    PATH=$base
+    check_rc 1 "no cjpeg, magick writes nothing: exit 1"
+    check_in "$err" "magick: nothing written to ./doc.jpg" \
+        "no cjpeg, magick writes nothing: said so"
+    check_eq "$(jpgs)" "" "no cjpeg, magick writes nothing: no file left"
 fi
 
 export PDFTOPPM_FAIL=1

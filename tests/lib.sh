@@ -27,7 +27,7 @@ for tool in zfs curl ip route ssh uname nice idprio chrt ionice gs \
     ffprobe espeak-ng picom pgrep pkill glxinfo maim xdotool xclip \
     notify-send rofi vorbiscomment iw wpa_cli uci ubus jsonfilter wifi \
     piper fetch arp claude tmux term-title scp su id date \
-    postqueue jq; do
+    postqueue jq pdfinfo; do
     if [ "$(command -v "$tool")" != "$fakes/$tool" ]; then
         printf 'Bail out: %s does not resolve to tests/fake/%s\n' \
             "$tool" "$tool"

@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt PDF2JPG 1
 .Os
 .Sh NAME
@@ -52,6 +52,15 @@ Only the tools a run needs are required, but
 .Xr pdftoppm 1
 always is: one cheap pass at 72 dpi, where a pixel is a point, gives
 the size of every page, mixed page sizes included.
+Both engines measure and render a page's crop box, the area a PDF
+viewer shows.
+With
+.Fl e Ar gs ,
+.Xr pdfinfo 1 ,
+from the same package as
+.Xr pdftoppm 1 ,
+gives each page's exact size, from which Ghostscript's resolution is
+set: it has no way to scale a page to a pixel size.
 A page is then rendered at
 .Fl x
 times the target and downsampled to it, and is rendered once: the
@@ -60,7 +69,8 @@ search for a quality under the
 cap encodes it again, it does not render it again.
 The search is a binary one, from quality 15 up to the
 .Fl q
-ceiling, and keeps the highest quality whose file fits.
+ceiling, and keeps the highest quality whose file fits, or the lowest
+it tried when none does.
 .Pp
 Each page is written as
 .Ar dir Ns / Ns Ar name Ns - Ns Ar NN Ns .jpg ,
@@ -176,4 +186,5 @@ $ pdf2jpg -e gs -i sRGB.icc brochure.pdf
 .Xr cjpeg 1 ,
 .Xr gs 1 ,
 .Xr magick 1 ,
+.Xr pdfinfo 1 ,
 .Xr pdftoppm 1
