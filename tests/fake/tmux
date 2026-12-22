@@ -18,6 +18,8 @@
 # nothing, with status 0, for a pane not there.  new-session, new-window,
 # split-window and respawn-pane fail with $TMUX_NEW_ERROR when it is set;
 # with -P they print their -F format, the window @7 and the pane %7.
+# Like tmux, list-panes and display-message print a TAB as '_' unless
+# the locale (LC_ALL, else LC_CTYPE, else LANG) names UTF-8.
 {
     printf 'tmux'
     for arg; do
@@ -40,6 +42,14 @@ if [ "${1-}" = -S ]; then
     socket=$2
     shift 2
 fi
+
+# shown — stdin as tmux prints it to a client of this locale.
+shown() {
+    case ${LC_ALL:-${LC_CTYPE:-${LANG-}}} in
+    *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) cat ;;
+    *) tr '\t' _ ;;
+    esac
+}
 
 # value FLAG ARGS... — the value of FLAG in ARGS.
 value() {
@@ -65,7 +75,7 @@ has-session | list-panes)
         exit 1
     fi
     if [ "$1" = list-panes ]; then
-        cat -- "${TMUX_LIST:-/dev/null}"
+        shown < "${TMUX_LIST:-/dev/null}"
         exit 0
     fi
     t=$(value -t "$@")
@@ -89,7 +99,7 @@ display-message)
         gsub(/#\{window_id\}/, $4, f)
         gsub(/#\{@claude-pane\}/, ($5 == "-" ? "" : $5), f)
         print f
-    }' "$TMUX_PANES"
+    }' "$TMUX_PANES" | shown
     ;;
 new-session | new-window | split-window | respawn-pane)
     if [ -n "${TMUX_NEW_ERROR-}" ]; then

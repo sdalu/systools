@@ -1,7 +1,8 @@
 #!/bin/sh
 # claude-session: the table read, '~' expanded; the session named or
 # found from the current directory, the deepest when they nest; the
-# newest conversation titled with its name resumed, by id; a running
+# newest conversation titled with its name resumed, by id, a directory
+# over 200 characters found under Claude Code's hashed key; a running
 # session, an unknown name, a missing directory and a bad table refused
 # with claude never started; without a name, the session inferred from
 # CLAUDE.md or a git repository, the table overriding it, and nothing
@@ -12,7 +13,7 @@
 # -t starting a window of the tmux session claude per session, NAME:LOCAL
 # included after its set's, or with -s or CLAUDE_SESSION_LAYOUT a pane
 # beside NAME's, found by their marks, an ended pane started again, on a real tmux server of the test's own where there is one; -a
-# going to the pane the lock recorded; -m starting a set;
+# going to the pane the lock recorded, in any locale; -m starting a set;
 # -N a new conversation, refused with -a for a session in a pane; -F a copy
 # of the last; -dt in tmux without going there; -l saying what a running
 # session is doing.
@@ -436,6 +437,66 @@ check_eq "$(cat "$CLAUDE_LOG")" "" \
     "an inferred name the table gives elsewhere: no claude"
 cd "$top" || exit 1
 
+# claude_key PREFIX [UNIT...] — the directory Claude Code keeps the
+# conversations of PREFIX, ASCII, followed by the UTF-16 UNITs, in, under
+# projects/: each unit but a letter or digit as '-', and over 200, the
+# first 200 then '-' and the base-36 absolute value of String.hashCode.
+claude_key() {
+    p=$1
+    shift
+    printf '%s\n' "$p" | awk -v units="$*" '
+        function add(c) {
+            h = (h * 31 + c) % 4294967296
+            k = k ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) ||
+                (c >= 97 && c <= 122) ? sprintf("%c", c) : "-")
+        }
+        BEGIN { for (c = 32; c < 127; c++) code[sprintf("%c", c)] = c }
+        {
+            for (i = 1; i <= length($0); i++)
+                add(code[substr($0, i, 1)])
+            n = split(units, u, " ")
+            for (i = 1; i <= n; i++)
+                add(u[i] + 0)
+            if (length(k) > 200) {
+                if (h >= 2147483648)
+                    h = 4294967296 - h
+                t = ""
+                do {
+                    t = substr("0123456789abcdefghijklmnopqrstuvwxyz",
+                        h % 36 + 1, 1) t
+                    h = int(h / 36)
+                } while (h > 0)
+                k = substr(k, 1, 200) "-" t
+            }
+            print k
+        }'
+}
+# The key Claude Code itself gives (its function QL), recorded.
+ab=$(printf 'ab%.0s' 1 2 3 4 5 6 7 8 9 10)
+ab=$ab$ab$ab$ab$ab$ab$ab$ab$ab$ab
+check_eq "$(claude_key "/srv/$ab/project" | sed 's/.*-//')" e7o5hn \
+    "the test's own key: Claude Code's for a long path"
+check_eq "$(claude_key "/srv/$ab/" 233 55348 56606 | sed 's/.*-//')" taxuq9 \
+    "the test's own key: Claude Code's for a long path, UTF-16 units past ASCII"
+
+# A directory whose key is over 200 characters: its conversations found
+# where Claude Code keeps them, under a key cut short, with a hash.
+deep=$root/deep/$ab
+mkdir -p "$deep/project" "$deep/é𝄞"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/$(claude_key "$deep/project")" \
+    "$CLAUDE_CONFIG_DIR/projects/$(claude_key "$deep/" 233 55348 56606)"
+printf '{"type":"custom-title","customTitle":"Deep"}\n' \
+    > "$CLAUDE_CONFIG_DIR/projects/$(claude_key "$deep/project")/d-long.jsonl"
+printf '{"type":"custom-title","customTitle":"Wide"}\n' \
+    > "$CLAUDE_CONFIG_DIR/projects/$(claude_key "$deep/" 233 55348 56606)/w-long.jsonl"
+printf 'Deep %s/project\nWide %s/é𝄞\n' "$deep" "$deep" > "$root/deep.table"
+cs -f "$root/deep.table" Deep
+check_eq "$(args | sed -n '1,2p')" "--resume
+d-long" "a directory over 200 characters: its conversation resumed"
+cs -f "$root/deep.table" Wide
+check_eq "$(args | sed -n '1,2p')" "--resume
+w-long" "a directory over 200 characters, past ASCII: its conversation resumed"
+
 cs Nobody
 check_rc 1 "an unknown name: exit 1"
 check_in "$err" "no session Nobody: not in" "an unknown name: said so"
@@ -829,7 +890,7 @@ tx() {
 
 tx -n -t Beta
 check_rc 0 "-n -t, no tmux server: exit 0"
-check_eq "$(cat "$TMUX_LOG")" "tmux [list-panes] [-a] [-F] [#{pane_id}	#{window_id}	#{@claude-pane}	#{@claude-exit}	#{pane_dead}	#{@claude-window}]
+check_eq "$(cat "$TMUX_LOG")" "tmux [list-panes] [-a] [-F] [#{pane_id}|#{window_id}|#{@claude-pane}|#{@claude-exit}|#{pane_dead}|#{@claude-window}]
 tmux [has-session] [-t] [=claude]" "-n -t: tmux only asked, nothing made"
 check_in "$out" "'tmux' 'new-session' '-d' '-s' 'claude' '-n' 'Beta' '-P' '-F' '#{window_id} #{pane_id}' " \
     "-n -t, no tmux server: the tmux session claude made, a window named Beta"
@@ -884,7 +945,7 @@ printf 'claude\n' > "$TMUX_SESSIONS"
 tx -n -t Beta
 check_in "$out" "'tmux' 'new-window' '-d' '-t' '=claude:' '-n' 'Beta' " \
     "-n -t, the tmux session claude there: a window in it"
-printf '%%3\t@3\tBeta\t\t0\tBeta\n' > "$TMUX_LIST"
+printf '%%3|@3|Beta||0|Beta\n' > "$TMUX_LIST"
 tx -n -t Beta:fix.x
 check_in "$out" "'tmux' 'new-window' '-d' '-a' '-t' '@3' '-n' 'Beta:fix.x' '-P' '-F' '#{window_id} #{pane_id}' " \
     "-n -t NAME:LOCAL: a window of its own, after NAME's, named after it"
@@ -928,11 +989,11 @@ tx -n -w Beta
 check_rc 2 "-w without -t: a usage error"
 tx -l -w
 check_rc 2 "-l -w: a usage error"
-printf '%%3\t@3\tBeta\t\t0\tBeta\n%%5\t@5\tBeta:a\t\t0\t\n%%6\t@6\tBetamax\t\t0\tBetamax\n' > "$TMUX_LIST"
+printf '%%3|@3|Beta||0|Beta\n%%5|@5|Beta:a||0|\n%%6|@6|Betamax||0|Betamax\n' > "$TMUX_LIST"
 tx -n -t Beta:b
 check_in "$out" "'tmux' 'new-window' '-d' '-a' '-t' '@5' " \
     "-t NAME:LOCAL, NAME's set in two windows: after the last of them, not another NAME's"
-printf '%%6\t@6\tBetamax\t\t0\tBetamax\n' > "$TMUX_LIST"
+printf '%%6|@6|Betamax||0|Betamax\n' > "$TMUX_LIST"
 tx -n -t Beta:b
 check_in "$out" "'tmux' 'new-window' '-d' '-t' '=claude:' '-n' 'Beta:b' " \
     "-t NAME:LOCAL, NAME in no window: a window of its own, at the end"
@@ -977,13 +1038,13 @@ else
     pass "-t, the pane not made: the runs' lock released"
 fi
 
-printf '%%3\t@3\tBeta\t\t0\tBeta\n' > "$TMUX_LIST"
+printf '%%3|@3|Beta||0|Beta\n' > "$TMUX_LIST"
 tx -t Beta
 check_rc 3 "-t, its pane marked and not ended: exit 3"
 check_in "$err" "Beta is starting in tmux, pane %3" \
     "-t, its pane marked and not ended: starting, said so"
 check_not_in "$(cat "$TMUX_LOG")" "respawn-pane" "-t, starting: not started again"
-printf '%%3\t@3\tBeta\t5\t0\tBeta\n' > "$TMUX_LIST"
+printf '%%3|@3|Beta|5|0|Beta\n' > "$TMUX_LIST"
 tx -d -t Beta
 check_rc 0 "-t, its pane marked as ended: exit 0"
 check_in "$(cat "$TMUX_LOG")" "tmux [respawn-pane] [-k] [-t] [%3] " \
@@ -991,7 +1052,7 @@ check_in "$(cat "$TMUX_LOG")" "tmux [respawn-pane] [-k] [-t] [%3] " \
 check_in "$(cat "$TMUX_LOG")" "tmux [set-option] [-p] [-t] [%3] [-u] [@claude-exit]" \
     "-t, started again: no longer marked as ended"
 check_not_in "$(cat "$TMUX_LOG")" "split-window" "-t, started again: no other pane"
-printf '%%4\t@3\tBeta:x\t\t0\tBeta\n%%3\t@3\t\t\t0\tBeta\n' > "$TMUX_LIST"
+printf '%%4|@3|Beta:x||0|Beta\n%%3|@3|||0|Beta\n' > "$TMUX_LIST"
 tx -d -t Beta
 check_in "$(cat "$TMUX_LOG")" "tmux [split-window] [-b] [-d] [-t] [%4] " \
     "-t NAME, its window kept by NAME:LOCAL: split before the first pane, as the main one"
@@ -1109,6 +1170,14 @@ tx -n -a Beta
 check_eq "$(printf '%s\n' "$out" | sed 's/-v[0-9][0-9]*/-vPID/g')" \
     "'tmux' '-S' '/tmp/fake-tmux' 'new-session' '-t' 'Work' '-s' 'Work-vPID' ';' 'set-option' 'destroy-unattached' 'on' ';' 'set-hook' 'window-unlinked' 'if -F '\''#{==:#{hook_window},@2}'\'' '\''kill-session -t =Work-vPID'\''' ';' 'select-window' '-t' '@2' ';' 'select-pane' '-t' '%7'" \
     "-n -a: the command printed"
+# tmux prints a TAB of a format as '_' to a client whose locale is not
+# UTF-8.
+export LC_ALL=C
+tx -n -a Beta
+unset LC_ALL
+check_rc 0 "-n -a, the C locale: exit 0"
+check_in "$out" "'select-pane' '-t' '%7'" \
+    "-n -a, the C locale: its pane gone to"
 printf '/tmp/fake-tmux %%7 claude-v9 @2 Beta claude\n' > "$TMUX_PANES"
 tx -n -a Beta
 check_in "$out" "'new-session' '-t' 'claude' '-s' 'claude-v" \
@@ -1218,6 +1287,15 @@ else
     check_rc 0 "tmux: -a, running in its pane: exit 0"
     check_in "$(cat "$TMUX_LOG")" "[select-pane] [-t] [$beta]" \
         "tmux: -a, outside tmux: a view of its own, on its pane"
+    # No locale, as under env -i: tmux prints a TAB of a format as '_'.
+    lang_was=${LANG-} ctype_was=${LC_CTYPE-}
+    unset LANG LC_CTYPE LC_ALL
+    tx -a Beta
+    [ -z "$lang_was" ] || export LANG="$lang_was"
+    [ -z "$ctype_was" ] || export LC_CTYPE="$ctype_was"
+    check_rc 0 "tmux: -a, no locale: exit 0"
+    check_in "$(cat "$TMUX_LOG")" "[select-pane] [-t] [$beta]" \
+        "tmux: -a, no locale: gone to its pane"
 
     rt set-environment -g CLAUDE_EXIT 5
     rt set-environment -g -u CLAUDE_SLEEP
@@ -1234,11 +1312,14 @@ else
     fi
     rt set-environment -g -u CLAUDE_EXIT
     rt set-environment -g CLAUDE_SLEEP 600
+    # The C locale: the panes read back all the same, TABs or not.
+    export LC_ALL=C
     tx -d -s -t Beta:fail
-    check_rc 0 "tmux: -dt, its pane ended: exit 0"
+    unset LC_ALL
+    check_rc 0 "tmux: -dt, its pane ended, the C locale: exit 0"
     until_ok held Beta:fail
     check_eq "$(cat "$locks/Beta:fail.lock/pane")" "$fail_pane" \
-        "tmux: -dt, its pane ended: started again in that pane"
+        "tmux: -dt, its pane ended, the C locale: started again in that pane"
     check_eq "$(rt display-message -p -t "$fail_pane" '#{@claude-exit}')" "" \
         "tmux: started again: no longer marked as ended"
 
