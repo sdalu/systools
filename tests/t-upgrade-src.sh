@@ -97,6 +97,12 @@ done << 'EOF'
 -j 0
 -j 00
 -j x
+-j 08
+-j 010
+-j 00012
+-j 99999
+-N -j 2
+-E -j 2
 EOF
 
 # the empty values, which a line cannot carry
@@ -145,7 +151,7 @@ check_eq "$(touched)" "" "not root, a newline: su not run"
 
 # what the refusals must not take: forms that reach su
 for args in "-K -F" "-B auto -F -C -M" "-N -s s.conf -m m.conf" \
-    "-E -e EFI/custom/loader.efi" "-b -p -j 8"; do
+    "-E -e EFI/custom/loader.efi" "-b -p -j 8" "-j 12" "-j 9999"; do
     reset
     # shellcheck disable=SC2086  # split on purpose
     run upgrade-src $args < /dev/null

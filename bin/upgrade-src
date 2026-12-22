@@ -139,7 +139,8 @@
 #                    [-e loader] [-l logfile] [-d] [-r [user@]host]
 #        upgrade-src -K [-F] [-e loader] [-l logfile] [-d]
 #                    [-r [user@]host]
-#   -j njobs   parallel make jobs (default: hw.ncpu)
+#   -j njobs   parallel make jobs, 1 to 9999, no leading 0 (default:
+#              hw.ncpu).  Not with -N/-E
 #   -b         build only: buildworld + buildkernel, then stop;
 #              nothing installed, boot partition untouched
 #   -N         install only, from the existing /usr/obj (a -b run, here
@@ -180,6 +181,7 @@
 #     upgrade-src -p          pull the branch, build, install
 #     upgrade-src -M          to the newest release, a new major too
 #     upgrade-src -C -M       the same, with a pool checkpoint first
+#     upgrade-src -N          rebooted on a new major's kernel: the world
 #     upgrade-src -K          once good: keep it, drop the checkpoint
 #     upgrade-src -b -s /etc/src-pi.conf -m /etc/make-pi.conf
 #                             build only, for another configuration;
@@ -355,8 +357,10 @@ done
 [ "$OPTIND" -gt "$#" ] || usage
 [ "$BUILD_ONLY" = yes ] && [ "$SKIP_BUILD" = yes ] && usage
 [ "$BUILD_ONLY" = yes ] && [ -n "$OPT_LOADER" ] && usage
-# -N and -E install the tree as built: it must not move
-[ "$SKIP_BUILD" = yes ] && { [ "$PULL" = yes ] || [ -n "$SWITCH" ]; } && usage
+# -N and -E install the tree as built: it must not move, and -j,
+# which only the build reads, would be ignored
+[ "$SKIP_BUILD" = yes ] && { [ "$PULL" = yes ] || [ -n "$SWITCH" ] \
+    || [ -n "$OPT_NJOBS" ]; } && usage
 # -B installs, so not with -b; -E resumes an install into the running
 # system, which -B never touches
 [ -n "$BE_NAME" ] && { [ "$BUILD_ONLY" = yes ] || [ "$RESUME_ETC" = yes ]; } \
@@ -381,11 +385,12 @@ case "$BE_NAME" in -*|.|..|*[!A-Za-z0-9._-]*) usage ;; esac
 case "$OPT_LOADER" in
 /*|.|..|../*|*/.|*/..|*/../*|*/) usage ;;
 esac
+# make reads a leading 0 as octal (-j08 refused, -j010 eight jobs),
+# and zero is no job at all: 1 to 9999, decimal, no leading zero
 case "$NJOBS" in
-''|*[!0-9]*) usage ;;
+[1-9]|[1-9][0-9]|[1-9][0-9][0-9]|[1-9][0-9][0-9][0-9]) ;;
+*) usage ;;
 esac
-# any number of zeros is no job at all
-case "$NJOBS" in *[!0]*) ;; *) usage ;; esac
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
 log()  { echo >&2; echo "=== [$(date '+%H:%M:%S')] $*" >&2; title_step "$*"; }

@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt UPGRADE-SRC 1
 .Os
 .Sh NAME
@@ -297,8 +297,18 @@ Print the usage and exit.
 .It Fl j Ar njobs
 The number of parallel
 .Xr make 1
-jobs, at least one; the default is
+jobs, from 1 to 9999, in decimal without a leading zero
+.Po
+.Xr make 1
+reads one as octal
+.Pc ;
+the default is
 .Va hw.ncpu .
+Not with
+.Fl N
+or
+.Fl E ,
+which build nothing.
 .It Fl K
 Keep the upgrade, run from inside the boot environment
 .Fl B
@@ -444,12 +454,20 @@ Pull the branch, build and install:
 .Ed
 .Pp
 Move to the newest release, of the next major version when there is
-one, with a pool checkpoint first; once rebooted and found good, keep
+one, with a pool checkpoint first; a new major installs its kernel
+only, so once rebooted on it, install the world; once found good, keep
 it and drop the checkpoint:
 .Bd -literal -offset indent
 # upgrade-src -C -M
+# upgrade-src -N
 # upgrade-src -K
 .Ed
+.Pp
+Within the same major,
+.Fl M
+installs the world too, and the
+.Fl N
+run is left out.
 .Pp
 Build for another configuration on a build host, then install on each
 target sharing
