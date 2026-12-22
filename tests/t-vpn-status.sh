@@ -80,6 +80,24 @@ printf 'red="#aa0000"\n' > "$tmp/colors.sh"
 export VPN_STATUS_COLORS="$tmp/colors.sh"
 run vpn-status -p
 check_eq "$out" "%{F#aa0000}mullvad/1%{F-} INSA" "-p: else the red of colors.sh"
+printf '%s\n' 'red="#bb0000"' 'false' > "$tmp/colors.sh"
+run vpn-status -p
+check_rc 0 "-p: a colours script whose last command fails: exit 0"
+check_eq "$out" "%{F#bb0000}mullvad/1%{F-} INSA" \
+    "-p: a colours script whose last command fails still gives its red"
+printf '%s\n' 'red="#cc0000"' "x=\$undefined_colour" > "$tmp/colors.sh"
+run vpn-status -p
+check_eq "$out" "%{F#cc0000}mullvad/1%{F-} INSA" \
+    "-p: a colours script that reads an unset variable still gives its red"
+printf '%s\n' 'false' > "$tmp/colors.sh"
+run vpn-status -p
+check_eq "$out" "%{F#dc322f}mullvad/1%{F-} INSA" \
+    "-p: a colours script that fails without a red: the default"
+printf '%s\n' 'if then' > "$tmp/colors.sh"
+run vpn-status -p
+check_rc 0 "-p: a colours script that does not parse: exit 0"
+check_eq "$out" "%{F#dc322f}mullvad/1%{F-} INSA" \
+    "-p: a colours script that does not parse: the default"
 export VPN_STATUS_COLORS="$tmp/none"
 shakes vpn0 never
 run vpn-status

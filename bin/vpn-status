@@ -56,8 +56,12 @@ fi
 
 red=${VPN_STATUS_RED-}
 if [ "$polybar" -eq 1 ] && [ -z "$red" ] && [ -r "$VPN_STATUS_COLORS" ]; then
+    # The colours file is written for an interactive shell, not for set -eu:
+    # its last command failing, or an unset variable it reads, must not
+    # lose the red it set before; and one that does not parse gives the
+    # default red rather than an empty module.
     # shellcheck disable=SC1090,SC2154  # the colors file defines red
-    red=$(. "$VPN_STATUS_COLORS" && printf '%s' "$red")
+    red=$(set +eu; . "$VPN_STATUS_COLORS"; printf '%s' "${red-}") || red=
 fi
 red=${red:-#dc322f}
 

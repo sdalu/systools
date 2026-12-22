@@ -114,6 +114,10 @@ for
 .Fl p ,
 instead of
 .Pa ~/.config/polybar/scripts/colors.sh .
+A command in it that fails, or a variable it reads unset, does not
+lose the
+.Va red
+it set.
 .It Ev VPN_STATUS_RED
 The colour of
 .Fl p ,
