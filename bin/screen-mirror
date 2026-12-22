@@ -21,7 +21,8 @@
 # (1920x1200 -> 1920x1080 against a 1080p projector).  -k keeps the source
 # at its own mode and scales each target to it instead (--scale-from), at
 # the cost of a resampled, possibly stretched image on the target.  When no
-# mode is common to every output, -k is used whether asked for or not.
+# mode is common to every output, or the source is turned a quarter and a
+# target is not, -k is used whether asked for or not.
 #
 #   -n  dry run: print the xrandr command instead of running it
 #   -v  verbose: report the probe on stderr
@@ -276,6 +277,21 @@ TARGETS
     if [ -n "$mode" ]; then
         modes_of "$source" | grep -q -x -e "$mode" \
             || die "$source: does not support $mode"
+    fi
+    # A source turned a quarter covers its mode on end, which a target
+    # driven unturned at that mode would show sideways: scale instead,
+    # unless every target is turned a quarter too.
+    if [ "$keep" -eq 0 ] && is_turned "$source"; then
+        while IFS= read -r out; do
+            [ -n "$out" ] || continue
+            if ! is_turned "$out"; then
+                warn "$source is turned, scaling instead"
+                keep=1
+                break
+            fi
+        done <<TARGETS
+$targets
+TARGETS
     fi
     if [ -z "$mode" ] && [ "$keep" -eq 0 ]; then
         best=$(common_modes "$source

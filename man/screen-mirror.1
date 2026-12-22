@@ -47,7 +47,8 @@ internal panel below its native resolution
 .Fl k
 keeps the source at its own mode and scales each target to it instead,
 at the cost of a resampled, possibly stretched image on the target.
-When no mode is common to every output,
+When no mode is common to every output, or the source is turned a
+quarter and a target is not,
 .Fl k
 is used whether it was asked for or not, and
 .Nm
@@ -165,12 +166,7 @@ is the quick way back to one screen;
 .Xr screen-extend 1
 lays the outputs out side by side instead.
 .Pp
-Rotation is followed on the source with
-.Fl k
-only.
-Without it, a source turned a quarter covers HxW while each target
-covers WxH, so the mirror is no longer exact; and a target turned a
-quarter stays turned in either case.
+A target turned a quarter stays turned.
 .Fl k
 keeps the source's rotation by giving
 .Xr xrandr 1

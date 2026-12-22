@@ -59,6 +59,35 @@ run screen-mirror -n -k -s eDP-1
 check_in "$out" "--output eDP-1 --mode 1920x1080 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1080x1920 " \
     "-k, rotated at a mode not preferred: that mode, not the preferred one"
 
+# Without -k, a source turned a quarter against a target that is not:
+# no common mode mirrors it, so it is scaled as under -k.
+turned=$(printf '%s\n' "$docked" | sed \
+    's/^eDP-1 connected 1920x1200+0+1440 (/eDP-1 connected 1200x1920+0+1440 left (/')
+probe "$turned"
+run screen-mirror -n -s eDP-1
+check_rc 0 "a turned source, no -k: succeeds"
+check_in "$err" "eDP-1 is turned, scaling instead" "a turned source, no -k: said so"
+check_eq "$out" "xrandr --output eDP-1 --mode 1920x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1200x1920 --same-as eDP-1" \
+    "a turned source, no -k: the -k line, scaled from the area it covers"
+run screen-mirror -n -m 1600x1200 -s eDP-1
+check_rc 0 "a turned source, -m only the source lists: succeeds"
+check_in "$out" "--mode 1600x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 2560x1440 --scale-from 1200x1600 " \
+    "a turned source, -m: the forced mode, its area turned too"
+run screen-mirror -n -k -s eDP-1
+check_not_in "$err" "is turned" "a turned source, -k asked for: nothing said"
+probe "$(printf '%s\n' "$docked" | sed \
+    's/^eDP-1 connected 1920x1200+0+1440 (/eDP-1 connected 1920x1200+0+1440 inverted (/')"
+run screen-mirror -n -s eDP-1
+check_eq "$out" "xrandr --output eDP-1 --mode 1920x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 1920x1200 --scale 1x1 --same-as eDP-1" \
+    "a source turned upside down: the common mode"
+check_not_in "$err" "is turned" "a source turned upside down: nothing said"
+probe "$(printf '%s\n' "$turned" | sed \
+    's/^DP-1 connected primary 2560x1440+0+0 (/DP-1 connected primary 1440x2560+0+0 right (/')"
+run screen-mirror -n -s eDP-1
+check_eq "$out" "xrandr --output eDP-1 --mode 1920x1200 --pos 0x0 --scale 1x1 --primary --output DP-1 --mode 1920x1200 --scale 1x1 --same-as eDP-1" \
+    "a turned source and a turned target: the common mode"
+check_not_in "$err" "is turned" "a turned source and a turned target: nothing said"
+
 # Scaled by an earlier -k: the area it covers is no mode it lists.
 probe "$(printf '%s\n' "$docked" | sed \
     's/^eDP-1 connected 1920x1200+0+1440 (/eDP-1 connected 2560x1440+0+0 (/')"
