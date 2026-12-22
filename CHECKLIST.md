@@ -54,7 +54,7 @@ version.
       `GH_TAGNAME` and `DISTVERSION` at the pushed commit, and run
       `make makesum` and the checks of `ports/README.md`. Its plist is
       held to `bin/` and `man/` by `make check` either way.
-- [ ] Does a script's own number move? `pushover`, `zfs-snapshot` and
-      `zfs-prune-snapshots` print one with `-V`, held in their
+- [ ] Does a script's own number move? `pushover`, `zfs-snapshot`,
+      `zfs-prune-snapshots` and `zfs-send-account` print one with `-V`, held in their
       `readonly version=` line and nowhere else. A behaviour change to
       one of them bumps it there.

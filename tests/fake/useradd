@@ -1,0 +1,30 @@
+#!/bin/sh
+# useradd: logged to $USERADD_LOG, one call a line, and adds a passwd(5)
+# line to $FAKE_PASSWD whose home is the --home-dir path under
+# $FAKE_ROOT, created there mode 755 with --create-home, as the real
+# one's umask leaves it; the uid and gid are $FAKE_ROOT's, so the files
+# the tool makes there are the account's.
+set -eu
+printf '%s\n' "$*" >> "$USERADD_LOG"
+home='' make=0 shell=''
+while [ "$#" -gt 1 ]; do
+    case $1 in
+    --home-dir) home=$2; shift ;;
+    --shell) shell=$2; shift ;;
+    --comment) shift ;;
+    --create-home) make=1 ;;
+    esac
+    shift
+done
+name=$1
+if [ "$make" -eq 1 ]; then
+    mkdir -p -- "$FAKE_ROOT$home"
+    chmod 755 "$FAKE_ROOT$home"
+fi
+# The ids the files made there get: the runner's, the group the
+# directory's on BSD.
+mkdir -p -- "$FAKE_ROOT"
+# shellcheck disable=SC2012  # the owner fields of a path made here
+ids=$(ls -ldn -- "$FAKE_ROOT" | awk '{ print $3 ":" $4 }')
+printf '%s:!:%s:fake:%s:%s\n' "$name" "$ids" "$FAKE_ROOT$home" "$shell" \
+    >> "$FAKE_PASSWD"

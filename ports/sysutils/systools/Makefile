@@ -61,6 +61,7 @@ PLIST_FILES=	bin/claude-session \
 		bin/wireguard-peers \
 		bin/with-gnu-make \
 		bin/zfs-prune-snapshots \
+		bin/zfs-send-account \
 		bin/zfs-snapshot \
 		share/man/man1/claude-session.1.gz \
 		share/man/man1/compositor-picom.1.gz \
@@ -87,6 +88,7 @@ PLIST_FILES=	bin/claude-session \
 		share/man/man1/wireguard-peers.1.gz \
 		share/man/man1/with-gnu-make.1.gz \
 		share/man/man1/zfs-prune-snapshots.1.gz \
+		share/man/man1/zfs-send-account.1.gz \
 		share/man/man1/zfs-snapshot.1.gz
 
 # The upstream Makefile installs every tool and its page; it is run as

@@ -1,0 +1,242 @@
+.Dd December 21, 2026
+.Dt ZFS-SEND-ACCOUNT 1
+.Os
+.Sh NAME
+.Nm zfs-send-account
+.Nd make the unprivileged account a backup host pulls ZFS sends from
+.Sh SYNOPSIS
+.Nm
+.Op Fl n
+.Op Fl u Ar user
+.Op Fl p Ar perm
+.Fl f Ar from
+.Fl k Ar keyfile
+.Op Fl k Ar keyfile ...
+.Ar dataset ...
+.Nm
+.Fl h | Fl V
+.Sh DESCRIPTION
+.Nm
+runs as root on the source host,
+.Fx
+or Linux, and makes sure of
+what a backup host running
+.Ql syncoid ,
+from sanoid,
+needs to pull the snapshots of each
+.Ar dataset
+over ssh as an unprivileged user: an account, its key, and the ZFS
+permissions replication needs, no more.
+A run states the whole state of the account: the keys given are all
+its keys, and the datasets given all it may send.
+It changes only what differs, prints each change on standard output,
+and says
+.Dq nothing to change
+when there was none: a second run with the same arguments changes
+nothing, and a run with other arguments is the update.
+Every refusal comes before the first change.
+.Pp
+In this order:
+.Bl -enum
+.It
+The account
+.Ar user
+is created when it does not exist, with no password, the shell
+.Pa /bin/sh ,
+and a home of its own, mode 700: on
+.Fx
+by
+.Ql pw useradd ,
+its home
+.Pa /var/db/ Ns Ar user ;
+on Linux by
+.Ql useradd --system ,
+which leaves the password locked, its home
+.Pa /var/lib/ Ns Ar user .
+An account that exists is not modified; its home is read from
+.Ql getent passwd .
+.It
+The home's
+.Pa .ssh/authorized_keys
+is made exactly the keys of the
+.Ar keyfile Ns s ,
+in the order given, each as
+.Ql restrict,from="FROM" TYPE KEY COMMENT :
+the account is the puller's alone, so the file is this tool's.
+A key is added, updated when its line differs, or removed when it is
+no longer given, and each is named by its type and comment, never its
+base64.
+The file is rewritten only when its content changes, beside itself and
+renamed into place.
+The directory is made mode 700 and the file mode 600, both owned by
+.Ar user .
+.It
+On each
+.Ar dataset
+.Ar user
+is allowed
+.Ar perm ,
+.Sy hold ,
+.Sy release
+and
+.Sy bookmark ,
+for the dataset and its descendants
+.Pq Xr zfs-allow 8 ;
+the permissions are read first, so a dataset already granted them is
+left alone.
+Nothing else is granted: no
+.Sy snapshot ,
+.Sy destroy ,
+.Sy mount
+or
+.Sy receive .
+Another send permission it holds directly there,
+.Sy send ,
+.Sy send:raw
+or
+.Sy send:encrypted ,
+is taken back
+.Pq Ql zfs unallow ,
+so a change of
+.Fl p
+replaces the one it had.
+.It
+On every other dataset of the host, those of the six permissions above
+granted to
+.Ar user
+on the dataset itself are taken back: the datasets given are the whole
+set.
+A permission it only inherits from a dataset given is left alone.
+.El
+.Pp
+A permission
+.Ar user
+holds beyond these six is named on standard error and kept, wherever
+it is.
+.Sh OPTIONS
+.Bl -tag -width "-k keyfile"
+.It Fl f Ar from
+The puller's address, or a comma list of them, for every key's
+.Ql from=
+option, as
+.Xr sshd 8
+reads it: addresses, CIDR blocks or host name patterns.
+Required: a key without
+.Ql from=
+opens the datasets to whoever steals it.
+No quotes or spaces.
+.It Fl h
+Print the usage and exit.
+.It Fl k Ar keyfile
+A file holding exactly one OpenSSH public key line; given once for each
+key the account takes, the same key no more than once.
+The line is
+.Ql type base64 [comment] ,
+the type one of
+.Sy ssh-ed25519 ,
+.Sy ecdsa-sha2-nistp256 ,
+.Sy ecdsa-sha2-nistp384 ,
+.Sy ecdsa-sha2-nistp521 ,
+.Sy ssh-rsa ,
+.Sy sk-ssh-ed25519@openssh.com
+or
+.Sy sk-ecdsa-sha2-nistp256@openssh.com .
+Refused: a private key, more than one key line, a line carrying options
+already, an unknown type, and
+.Sy ssh-dss .
+Required: without it the run would empty
+.Pa authorized_keys .
+.It Fl n
+A dry run: print what would change, and change nothing.
+.It Fl p Ar perm
+The send permission:
+.Sy send ,
+the default,
+.Sy send:raw ,
+which allows raw streams only, so an encrypted dataset leaves only as
+ciphertext, or
+.Sy send:encrypted ,
+which allows raw streams of encrypted datasets only.
+Which of them can be given depends on the OpenZFS release: a value is
+accepted only when the local
+.Ql zfs allow ,
+run alone, names it in its table of permissions; one it does not name
+is a usage error.
+.It Fl u Ar user
+The account; the default is
+.Ql zfs-send .
+.It Fl V
+Print the version and exit.
+.El
+.Sh EXIT STATUS
+.Ex -std
+It exits 1 when not run as root, on a system other than
+.Fx
+or Linux, when a key file is refused or a dataset does not exist, and
+when a change fails; 2 on a usage error: a missing or empty
+.Fl f ,
+no
+.Fl k ,
+or no
+.Ar dataset ,
+so that a slip cannot empty the key file or take every permission
+back.
+Removing the account's keys and permissions altogether is not this
+tool's.
+.Sh EXAMPLES
+On the source host, for a puller at 192.168.200.5 whose key is in
+.Pa vault.pub :
+.Bd -literal -offset indent
+# zfs-send-account -f 192.168.200.5 -k vault.pub tank/home tank/srv
+.Ed
+.Pp
+A second puller, keeping the first: the run names every key.
+.Bd -literal -offset indent
+# zfs-send-account -f 192.168.200.5,192.168.200.6 \e
+    -k vault.pub -k vault2.pub tank/home tank/srv
+.Ed
+.Pp
+Rotating the puller's key: the new key in, the old one out, in one run.
+.Bd -literal -offset indent
+# zfs-send-account -f 192.168.200.5 -k vault-2027.pub tank/home tank/srv
+.Ed
+.Pp
+On the backup host, the pull, as the snapshots the source takes
+itself:
+.Bd -literal -offset indent
+syncoid --no-sync-snap --no-privilege-elevation --create-bookmark \e
+    -r zfs-send@SOURCE:tank/home backup/SOURCE/home
+.Ed
+.Pp
+The account's sessions are best narrowed in
+.Xr sshd_config 5
+too:
+.Bd -literal -offset indent
+Match User zfs-send
+    AllowTcpForwarding no
+    X11Forwarding no
+    PermitTTY no
+.Ed
+.Sh SEE ALSO
+.Xr zfs-snapshot 1 ,
+.Xr sshd 8 ,
+.Xr zfs-allow 8 ,
+.Xr zfs-send 8
+.Sh CAVEATS
+.Nm
+neither configures
+.Xr sshd 8 ,
+nor removes the account, nor prepares the receiving side.
+A permission granted by hand to
+.Ar user
+that is one of the six it manages is taken back like its own, on a
+dataset not given.
+.Pp
+The permissions are read with one
+.Ql zfs allow
+per dataset of the host, so a run on a host of many datasets takes as
+many calls.
+.Pp
+The puller still sees what an unprivileged user of the host sees:
+.Ql restrict
+denies it forwarding and a terminal, not a shell.

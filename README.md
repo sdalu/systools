@@ -38,6 +38,7 @@ there is nothing to build.
 | `wireguard-peers` | print each WireGuard peer's last handshake and traffic as InfluxDB line protocol, under the names of telegraf's wireguard input; a device that cannot be read prints nothing and fails | `wg` |
 | `with-gnu-make` | run a command with GNU make exposed as `make`, and `cc` as `gcc` where there is none | `gmake` |
 | `zfs-prune-snapshots` | destroy all but the newest N snapshots of datasets | `zfs` |
+| `zfs-send-account` | on a ZFS source host, create or update the unprivileged account a backup host's syncoid pulls from, to exactly the keys and datasets given: its ssh keys restricted to the puller's address, and only `send` (or `send:raw`, or `send:encrypted` where the local zfs knows it), `hold`, `release` and `bookmark` delegated on the datasets, taken back from those no longer given; run as root | `zfs`; `pw` (FreeBSD) or `useradd` (Linux); `getent` |
 | `zfs-snapshot` | take today's dated snapshot of a dataset and expire old ones; meant to run once a day | `zfs` |
 
 Each tool prints its usage with `-h`, and has a man page (`man/`,
@@ -97,7 +98,7 @@ tests` runs every tool against stand-ins in `tests/fake/` for `zfs`,
 `ffprobe`, `espeak-ng`, `piper`, `picom`, `pgrep`, `pkill`, `glxinfo`,
 `maim`, `xdotool`, `xclip`, `notify-send`, `rofi`, `vorbiscomment`,
 `iw`, `wpa_cli`, OpenWrt's `uci`, `ubus`, `jsonfilter` and `wifi`, `claude`, `tmux`, `term-title`,
-`scp`, `su`, `id`,
+`scp`, `su`, `id`, `pw`, `useradd`, `getent`, `chown`,
 `postqueue`, `jq`,
 `uname` and the priority tools, an editor (`edit-tags`), a sysfs tree
 for Linux, and a CalDAV and CardDAV server on 127.0.0.1 for `caldav` and

@@ -1,0 +1,11 @@
+#!/bin/sh
+# getent: "passwd NAME" answers from $FAKE_PASSWD, passwd(5) lines, and
+# fails as the real one does (exit 2) for a name not there, so a test
+# owns the accounts a tool sees; anything else is the real getent.
+if [ "${1-}" = passwd ] && [ "$#" -eq 2 ] && [ -n "${FAKE_PASSWD-}" ]; then
+    [ -f "$FAKE_PASSWD" ] || exit 2
+    awk -F: -v n="$2" '$1 == n { print; found = 1; exit }
+        END { exit !found }' "$FAKE_PASSWD" || exit 2
+    exit 0
+fi
+PATH=$ORIG_PATH exec getent "$@"

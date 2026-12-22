@@ -181,6 +181,61 @@ one failure to report. With `-r`, every descendant is pruned as its own
 dataset and keeps its own N.
 
 
+## zfs-send-account: a puller that can read and nothing more
+
+The backup host's syncoid logs in as an unprivileged account, not as
+root. The key it holds is the one secret on that host that reaches
+this one, and a stolen key is worth what the account can do: with
+root, everything; with `zfs-send-account`'s account, a read of the
+delegated datasets. It can neither write, destroy nor reach anything
+else through ZFS, and it holds no sudo to pivot through. With
+`-p send:raw` an encrypted dataset leaves only as ciphertext, so the
+stolen key reads no plaintext of it either. Which send permissions
+exist depends on the OpenZFS release (`send:encrypted` is in 2.4.4, not
+in 2.4.2), so `-p` is checked against the table the local `zfs allow`
+prints, not a list written here that one release or the next would
+make wrong.
+
+No `snapshot`, `destroy` or `mount` is delegated: the source host
+takes its own snapshots (`zfs-snapshot`), and syncoid with
+`--no-sync-snap` ships those rather than making its own, so it has
+nothing to create or clean up here. `hold` and `release` let it pin a
+snapshot while it sends, and `bookmark` lets `--create-bookmark` keep
+an incremental base that survives the snapshot's expiry. A permission
+found beyond these is named but not removed: something else may need
+it, and taking a grant away is a decision for whoever made it.
+
+`-f` is mandatory, and its `from=` goes on every key with `restrict`:
+without it the key works from anywhere, and the datasets are open to
+whoever copies it. `restrict` takes away forwarding and a terminal;
+the sshd `Match` block the man page recommends narrows the session
+again, on the side this tool leaves to the administrator.
+
+A run is declarative: its arguments state the account's whole state,
+every key it takes and every dataset it may send, and the run
+converges to that, reading first and changing only what differs. A
+rerun is then the update -- a second puller, a rotated key, `-p
+send:raw`, a dataset dropped -- with nothing to remember about what an
+earlier run did, and a second identical run reports nothing to change.
+The alternative, a tool that only adds, leaves behind the key that was
+rotated out and the delegation on the dataset that was dropped, the
+very grants a stolen key would use. So `authorized_keys` is the tool's
+whole file (the account is the puller's alone), and on the datasets not
+given the six permissions it manages, held directly, are taken back. A
+permission beyond those six is named and never removed: something else
+may need it, and taking it away is a decision for whoever granted it.
+
+The empty set is refused, not converged to: no `-k` would empty
+`authorized_keys` and no dataset would take every delegation back, and
+either is far likelier a slip on the command line than a wish. Taking
+the account down is a separate act, left to the administrator.
+
+The account is made by each system's own tool, `pw useradd` or
+`useradd --system`, and an existing one is never modified: an account
+someone else made is theirs to change. All the refusals come before
+the first change, so a refused run leaves nothing half made.
+
+
 ## pushover: what reaches curl, and how
 
 The tokens are written to curl's stdin as a config (`curl -K -`), so they

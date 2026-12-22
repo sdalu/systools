@@ -1,0 +1,4 @@
+#!/bin/sh
+# chown: logged to $CHOWN_LOG, one call a line, and nothing changed: the
+# suite does not run as root, and the files stay the runner's.
+printf '%s\n' "$*" >> "${CHOWN_LOG:-/dev/null}"
