@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt CLAUDE-SESSION 1
 .Os
 .Sh NAME
@@ -84,6 +84,8 @@ directory is as deep as the inferred one or deeper; a deeper inferred
 one wins over it, so that a line for
 .Pa ~
 does not take the repositories under it.
+Two lines for that deepest directory are refused, whatever lines share
+a directory above it.
 An inferred name that the table gives another directory is refused.
 .Nm
 never writes the table.
@@ -107,7 +109,8 @@ lists.
 When one name holds it,
 .Nm
 asks on standard error whether to start that session, and starts it on
-.Ql y ;
+.Ql y ,
+as if its name had been typed, a specialised session's included;
 when several do, it lists them and starts nothing.
 A missing directory is refused.
 .Pp
@@ -253,7 +256,7 @@ loses any
 .Fl r
 word ending in
 .Pa bundler/setup ,
-keeping the rest.
+keeping the rest; without one, it is left byte for byte.
 A line on standard error names the variables changed; without a
 bundle, nothing is changed or said.
 Bundler's other settings, such as

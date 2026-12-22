@@ -221,6 +221,20 @@ unset RUBYOPT
 check_eq "$(sed -n 's/^RUBYOPT=//p' "$envlog")" "-W0" \
     "no bundle: RUBYOPT untouched"
 check_not_in "$err" "bundle" "no bundle: nothing said"
+export RUBYOPT=" -W0   -rfoo "
+cs Alpha
+unset RUBYOPT
+check_eq "$(sed -n 's/^RUBYOPT=//p' "$envlog")" " -W0   -rfoo " \
+    "no bundle, RUBYOPT spaced: left as it was, byte for byte"
+check_not_in "$err" "bundle" "no bundle, RUBYOPT spaced: nothing said"
+# A value of several lines, one of them shaped as a saved variable.
+export NOTE="first line
+BUNDLER_ORIG_GEM_HOME=$root/bogus" GEM_HOME="$root/gems"
+cs Alpha
+unset NOTE GEM_HOME
+check_eq "$(sed -n 's/^GEM_HOME=//p' "$envlog")" "$root/gems" \
+    "a line of a value shaped as BUNDLER_ORIG_X: no saved value, X kept"
+check_not_in "$err" "bundle" "a line of a value shaped as BUNDLER_ORIG_X: nothing said"
 unset CLAUDE_ENV_LOG
 
 cs Beta
@@ -237,10 +251,15 @@ check_eq "$(args | sed -n 4p)" Alpha \
 cd "$HOME/beta/inner" || exit 1
 cs
 check_eq "$(args | sed -n 2p)" Inner "no name: the deepest when two nest"
-cd "$root/elsewhere" || exit 1
+# The root, which no directory holds: one under $TMPDIR may lie in a git
+# repository, which the inference would find.
+cd / || exit 1
+# The root as the tool sees it: a compatibility layer's / is a directory
+# of the host's.
+fs_root=$(pwd -P)
 cs
 check_rc 1 "no name, outside the table: exit 1"
-check_in "$err" "no session for $root/elsewhere: no CLAUDE.md naming one, no git repository, no line in $CLAUDE_SESSIONS" \
+check_in "$err" "no session for $fs_root: no CLAUDE.md naming one, no git repository, no line in $CLAUDE_SESSIONS" \
     "no name, outside the table, git and CLAUDE.md: said so"
 check_eq "$(cat "$CLAUDE_LOG")" "" "no name, outside the table: no claude"
 cs -C "$HOME/alpha/src"
@@ -465,6 +484,21 @@ cd "$HOME/alpha" || exit 1
 cs -f "$root/shared"
 check_rc 1 "no name, two sessions in the directory: exit 1"
 check_in "$err" "Alpha and Also share" "two sessions in the directory: said so"
+# Two sessions sharing a directory above a deeper one: the deeper wins,
+# whatever the order of the lines.
+cd "$HOME/alpha/src" || exit 1
+printf 'Alpha ~/alpha\nAlso ~/alpha\nSrc ~/alpha/src\n' > "$root/shared-above"
+cs -f "$root/shared-above"
+check_eq "$rc $(args | sed -n 2p)" "0 Src" \
+    "a shared directory above, the deeper line last: the deeper session"
+printf 'Alpha ~/alpha\nSrc ~/alpha/src\nAlso ~/alpha\n' > "$root/shared-above"
+cs -f "$root/shared-above"
+check_eq "$rc $(args | sed -n 2p)" "0 Src" \
+    "a shared directory above, the deeper line between: the deeper session"
+printf 'Src ~/alpha/src\nAlpha ~/alpha\nAlso ~/alpha\n' > "$root/shared-above"
+cs -f "$root/shared-above"
+check_eq "$rc $(args | sed -n 2p)" "0 Src" \
+    "a shared directory above, the deeper line first: the deeper session"
 cd "$top" || exit 1
 cs -f "$root/shared" Also
 check_rc 0 "two sessions in a directory: a name picks one"
@@ -768,6 +802,18 @@ check_rc 1 "-b, no name matches: exit 1"
 cs -b -n ThermidorPlanner < /dev/null
 check_rc 0 "-b, an exact name: exit 0"
 
+# A name found approximately is held to the rules of one typed: a running
+# NAME:LOCAL so found is refused as running, not specialised again.
+registry "$$" Zork:web "$root/elsewhere"
+printf 'y\nx\n' > "$root/answer"
+cs zor < "$root/answer"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+check_rc 3 "part of a name, a running NAME:LOCAL: exit 3"
+check_in "$err" "Zork:web is already running" \
+    "part of a name, a running NAME:LOCAL: said so"
+check_eq "$(cat "$CLAUDE_LOG")" "" \
+    "part of a name, a running NAME:LOCAL: no claude"
+
 # -t: the session started in tmux, a window of the tmux session claude.
 export TMUX_LOG="$root/tmux.log" TMUX_SESSIONS="$root/tmux.sessions" \
     TMUX_PANES="$root/tmux.panes" TMUX_LIST="$root/tmux.list"
@@ -810,6 +856,29 @@ check_in "$out" "'tmux' 'switch-client' '-t' '%new'" \
 tx -n -d -t Beta
 check_not_in "$out" "new-session' '-t'" "-n -dt: nothing gone to"
 check_not_in "$out" "switch-client" "-n -dt: nothing switched to"
+
+# tmux reads a start directory, a session's name and a window's as
+# formats: a '#' doubled reads back as one.  A target is read as it is.
+was=$(pwd)
+mkdir -p "$root/F#Sharp/.git"
+cd "$root/F#Sharp" || exit 1
+tx -n -d -t
+cd "$was" || exit 1
+check_in "$out" "'-c' '$root/F##Sharp'" \
+    "-t, a '#' in the directory: doubled for tmux"
+export CLAUDE_SESSION_TMUX='Wo#Sk'
+tx -n -d -t Beta
+unset CLAUDE_SESSION_TMUX
+check_in "$out" "'new-session' '-d' '-s' 'Wo##Sk' '-n' 'Beta'" \
+    "CLAUDE_SESSION_TMUX with a '#': doubled where tmux names the session"
+check_in "$(cat "$TMUX_LOG")" "[has-session] [-t] [=Wo#Sk]" \
+    "CLAUDE_SESSION_TMUX with a '#': looked for as it is"
+registry "$$" 'Odd#S' "$root/elsewhere"
+printf 'y\nx\n' > "$root/answer"
+tx -d -t odd < "$root/answer"
+rm -f -- "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+check_in "$(cat "$TMUX_LOG")" "[-n] [Odd##S:x]" \
+    "-t, a '#' in the session's name: doubled where tmux names the window"
 
 printf 'claude\n' > "$TMUX_SESSIONS"
 tx -n -t Beta
@@ -1223,6 +1292,19 @@ rename-window
 INJECTED" "tmux: words ending in ;: claude gets them whole"
     check_not_in "$(rt list-windows -a -F '#{window_name}')" INJECTED \
         "tmux: words ending in ;: none run as a tmux command"
+
+    cd "$root/F#Sharp" || exit 1
+    tx -d -t
+    cd "$was" || exit 1
+    check_rc 0 "tmux: -dt, a '#' in the directory: exit 0"
+    if until_ok held FSharp; then
+        pass "tmux: -dt, a '#' in the directory: the session it infers runs"
+    else
+        fail "tmux: -dt, a '#' in the directory: the session it infers runs"
+    fi
+    until_ok logged
+    check_eq "$(sed -n 's/^cwd //p' "$CLAUDE_LOG")" "$root/F#Sharp" \
+        "tmux: -dt, a '#' in the directory: the pane starts there"
 
     rt kill-server 2> /dev/null
     unset TMUX_REAL TMUX_TMPDIR

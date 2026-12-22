@@ -195,12 +195,14 @@ dir_of() {
 
 # table_here — `NAME<TAB>DIR` for the session of the table whose directory
 # holds the current one, the deepest when they nest; nothing when none
-# does; an error when two sessions share it.
+# does; an error when two sessions share the deepest.  A shared directory
+# above the deepest is no tie, whatever the order of the lines.
 table_here() {
-    local here name dir real best best_dir
+    local here name dir real best best_dir tie
     here=$(pwd -P)
     best=
     best_dir=
+    tie=
     while IFS='	' read -r name dir; do
         real=$(real_dir "$dir")
         [ -n "$real" ] || continue
@@ -209,13 +211,14 @@ table_here() {
         *) continue ;;
         esac
         if [ "$real" = "$best_dir" ]; then
-            err "$best and $name share $dir: name the session"
-        fi
-        if [ "${#real}" -gt "${#best_dir}" ]; then
+            tie="$best and $name share $dir"
+        elif [ "${#real}" -gt "${#best_dir}" ]; then
             best=$name
             best_dir=$real
+            tie=
         fi
     done < "$tmp/table"
+    [ -z "$tie" ] || err "$tie: name the session"
     [ -z "$best" ] || printf '%s\t%s\n' "$best" "$best_dir"
 }
 
@@ -735,6 +738,27 @@ tmux_literal() {
     esac
 }
 
+# tmux_hashes WORD — sets hashed to WORD with each '#' doubled: tmux
+# expands a start directory, a session's name and a window's as a format,
+# where '##' is a '#', and '#S' the session's name.  A target it reads as
+# it is.
+tmux_hashes() {
+    local rest="$1"
+    hashed=
+    while :; do
+        case $rest in
+        *'#'*)
+            hashed=$hashed${rest%%"#"*}'##'
+            rest=${rest#*"#"}
+            ;;
+        *)
+            hashed=$hashed$rest
+            return 0
+            ;;
+        esac
+    done
+}
+
 # tmux_do COMMAND... — tmux COMMAND, its output passed on; a failure is an
 # error, with tmux's message.
 tmux_do() {
@@ -861,7 +885,7 @@ go_pane() {
 # command is passed so that tmux reads it back whole (tmux_literal).
 tmux_start() {
     local s n dir self table_path pane win first ended dead made own after ids
-    local arg ts literal
+    local arg ts literal hashed tdir tsession ts_name tn_name
     s=$1
     n=$2
     dir=$3
@@ -874,8 +898,16 @@ tmux_start() {
     /*) table_path=$table ;;
     *) table_path=$(pwd -P)/$table ;;
     esac
+    tmux_hashes "$dir"
+    tdir=$hashed
+    tmux_hashes "$CLAUDE_SESSION_TMUX"
+    tsession=$hashed
+    tmux_hashes "$s"
+    ts_name=$hashed
+    tmux_hashes "$n"
+    tn_name=$hashed
     # shellcheck disable=SC2016  # expanded by the sh inside tmux
-    set -- -c "$dir" \
+    set -- -c "$tdir" \
         -e "PATH=$PATH" \
         -e "CLAUDE_SESSIONS=$table_path" \
         -e "CLAUDE_SESSION_ROOTS=$CLAUDE_SESSION_ROOTS" \
@@ -920,15 +952,15 @@ tmux_start() {
         # After the last window of NAME's, so that a set stays together.
         after=$(family_window "$n")
         if [ -n "$after" ]; then
-            set -- new-window -d -a -t "$after" -n "$s" \
+            set -- new-window -d -a -t "$after" -n "$ts_name" \
                 -P -F '#{window_id} #{pane_id}' "$@"
         elif tmux has-session -t "=$ts" 2> /dev/null; then
             made=1
-            set -- new-window -d -t "=$CLAUDE_SESSION_TMUX:" -n "$s" \
+            set -- new-window -d -t "=$CLAUDE_SESSION_TMUX:" -n "$ts_name" \
                 -P -F '#{window_id} #{pane_id}' "$@"
         else
             made=1
-            set -- new-session -d -s "$CLAUDE_SESSION_TMUX" -n "$s" \
+            set -- new-session -d -s "$tsession" -n "$ts_name" \
                 -P -F '#{window_id} #{pane_id}' "$@"
         fi
     else
@@ -942,11 +974,11 @@ tmux_start() {
             set -- split-window -d -t "$win" -P -F '#{pane_id}' "$@"
         elif tmux has-session -t "=$ts" 2> /dev/null; then
             made=1
-            set -- new-window -d -t "=$CLAUDE_SESSION_TMUX:" -n "$n" \
+            set -- new-window -d -t "=$CLAUDE_SESSION_TMUX:" -n "$tn_name" \
                 -P -F '#{window_id} #{pane_id}' "$@"
         else
             made=1
-            set -- new-session -d -s "$CLAUDE_SESSION_TMUX" -n "$n" \
+            set -- new-session -d -s "$tsession" -n "$tn_name" \
                 -P -F '#{window_id} #{pane_id}' "$@"
         fi
     fi
@@ -1041,6 +1073,9 @@ unbundle() {
     # Names only, of letters, digits and _: a value is never evaluated.
     for name in $(env |
         sed -n 's/^BUNDLER_ORIG_\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+        # A line of a multi-line value may look like one: only a variable
+        # set counts, and once.
+        eval "[ -n \"\${BUNDLER_ORIG_$name+set}\" ]" || continue
         eval "value=\${BUNDLER_ORIG_$name-}"
         if [ "$value" = BUNDLER_ENVIRONMENT_PRESERVER_INTENTIONALLY_NIL ]
         then
@@ -1060,24 +1095,25 @@ unbundle() {
         unset "$name"
         changed="$changed $name"
     done
-    if [ -n "${RUBYOPT-}" ]; then
+    # Rewritten only when a word goes: its spacing is otherwise kept.
+    if [ -n "${RUBYOPT-}" ] &&
         value=$(printf '%s\n' "$RUBYOPT" | awk '{
             for (i = 1; i <= NF; i++)
-                if ($i !~ /^-r.*bundler\/setup$/)
+                if ($i ~ /^-r.*bundler\/setup$/)
+                    gone = 1
+                else
                     o = o (o == "" ? "" : " ") $i
-            print o
-        }')
-        if [ "$value" != "$RUBYOPT" ]; then
-            if [ -n "$value" ]; then
-                RUBYOPT=$value
-            else
-                unset RUBYOPT
-            fi
-            case " $changed " in
-            *" RUBYOPT "*) ;;
-            *) changed="$changed RUBYOPT" ;;
-            esac
+        }
+        END { print o; exit !gone }'); then
+        if [ -n "$value" ]; then
+            RUBYOPT=$value
+        else
+            unset RUBYOPT
         fi
+        case " $changed " in
+        *" RUBYOPT "*) ;;
+        *) changed="$changed RUBYOPT" ;;
+        esac
     fi
     [ -z "$changed" ] ||
         printf '%s: a Ruby bundle'\''s environment undone:%s\n' \
@@ -1293,7 +1329,17 @@ if [ -z "$name" ]; then
     here
 else
     dir=$(find_dir "$name")
-    [ -n "$dir" ] || approx "$name"
+    if [ -z "$dir" ]; then
+        approx "$name"
+        # Held to the rules of a name typed: a running NAME:LOCAL found so
+        # is NAME:LOCAL, not a NAME to specialise again.
+        case $name in
+        *:*)
+            local_name=${name#*:}
+            name=${name%%:*}
+            ;;
+        esac
+    fi
 fi
 real=$(real_dir "$dir")
 [ -n "$real" ] || err "$name: no such directory: $dir"
