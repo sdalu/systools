@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt CARDDAV 1
 .Os
 .Sh NAME
@@ -54,7 +54,7 @@ The contact changed by the options.
 The contact opened in
 .Ev EDITOR ,
 and stored when the file was changed.
-A file that does not parse, or is not one vCard
+A file that does not parse, is not in UTF-8, or is not one vCard
 .Po
 .Ql BEGIN:VCARD
 to
@@ -146,6 +146,11 @@ Without
 .Fl U
 the user must be one of the options or variables, since the server is
 found from it.
+An empty
+.Ev CARDDAV_USER
+or
+.Ev EMAIL
+counts as unset.
 The password is
 .Fl p ,
 else
@@ -225,7 +230,7 @@ and
 one object a line for each change.
 .It Fl n , Fl -dry-run
 Change nothing: print the card that would be stored
-.Pq with Fl j , a JSON object holding it ,
+.Pq with Fl j , No a JSON object holding it ,
 or the deletion that would be made.
 .It Fl o Ar org , Fl -org Ns = Ns Ar org
 Set the organisation.

@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt CALDAV 1
 .Os
 .Sh NAME
@@ -220,6 +220,11 @@ Without
 .Fl U
 the user must be one of the options or variables, since the server is
 found from it.
+An empty
+.Ev CALDAV_USER
+or
+.Ev EMAIL
+counts as unset.
 The password is
 .Fl p ,
 else
@@ -294,12 +299,18 @@ the event, nothing is stored.
 .It Fl -debug
 Print the HTTP exchange on stderr.
 .It Fl -due Ns = Ns Ar when
-Set a task's due time.
+Set a task's due time; given for an event, it is refused (exit 2) and
+nothing is stored.
 .It Fl -duration Ns = Ns Ar length
-Set the end, this long after the start.
+Set the end, this long after the start; an event's only, refused for
+a task as
+.Fl -due
+is for an event.
 .It Fl -end Ns = Ns Ar when
 Set the end, which must be of the start's kind, a date or a time, and
-after it.
+after it; an event's only, refused for a task as
+.Fl -due
+is for an event.
 .It Fl f Ar when , Fl -from Ns = Ns Ar when
 The start of the window
 .Cm list
@@ -325,7 +336,7 @@ the first
 lines only.
 .It Fl n , Fl -dry-run
 Change nothing: print the object that would be stored
-.Pq with Fl j , a JSON object holding it ,
+.Pq with Fl j , No a JSON object holding it ,
 the deletion that would be made, or the request
 .Cm props
 would send.

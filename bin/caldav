@@ -550,7 +550,7 @@ module CalDAV
                            .xpath("//d:propstat[not(contains(d:status, " \
                                   "' 200'))]", NS).flat_map do |stat|
                 code = stat.at_xpath("d:status", NS).text.split[1]
-                stat.xpath("d:prop/*").map { "#{it.name} (#{code})" }
+                stat.xpath("d:prop/*", NS).map { "#{it.name} (#{code})" }
             end
             raise Error, "PROPPATCH refused: #{refused.join(", ")}" if
                 refused.any?
@@ -875,13 +875,16 @@ end
 
 def slash(url) = url.end_with?("/") ? url : "#{url}/"
 
-# $EMAIL, the address mail and git tools read; nil when unset or empty.
-def email = ENV.fetch("EMAIL", "").then { it.empty? ? nil : it }
+# A variable's value; nil when unset or empty, as for a shell.
+def given_env(name) = ENV.fetch(name, "").then { it.empty? ? nil : it }
+
+# $EMAIL, the address mail and git tools read.
+def email = given_env("EMAIL")
 
 # Without --url the server is found from the user's domain, so the
 # user must be given; with it, the URL's host can name the user too.
 def client
-    user = $opts[:user] || ENV.fetch("CALDAV_USER", nil)
+    user = $opts[:user] || given_env("CALDAV_USER")
     if (url = $opts[:url])
         url  = slash(url)
         home = URI(url).merge("../")
@@ -933,8 +936,8 @@ def resolve(dav, key)
            .join("\n")
 end
 
-def starts(item)
-    line = item.line("DTSTART") || item.line("DUE") or return "-"
+def starts(item, line = item.line("DTSTART") || item.line("DUE"))
+    line or return "-"
     time, all_day = CalDAV::When.of(line)
     time.strftime(all_day ? "%F" : "%F %R")
 end
@@ -1017,6 +1020,7 @@ def escape(text) = text.gsub(/([,;\\])/, '\\\\\1').gsub("\n", '\n')
 # options changed nothing and some -d matched nothing.
 def apply_options(object, fresh: false)
     item = object.main
+    foreign_times(item)
     if $opts[:start] && object.items.any? { it["RECURRENCE-ID"] }
         die "#{object.uid} has modified occurrences that --start would " \
             "orphan; move it with edit"
@@ -1051,6 +1055,17 @@ def unnamed_zone(object, item)
     die "#{object.uid}: the local zone has no name " \
         "(TZ=#{ENV.fetch("TZ", "")}), and a recurring event needs one: " \
         "set TZ to a zone name"
+end
+
+# DUE belongs to a task, DTEND and DURATION are set on an event only:
+# an option for the other kind would be stored or dropped unseen.
+def foreign_times(item)
+    task  = item.name == "VTODO"
+    given = (task ? %i[end duration] : %i[due]).select { $opts[it] }
+    return if given.empty?
+
+    die "--#{given.first} does not apply to #{task ? "a task" : "an event"}",
+        2
 end
 
 # Applies every -d; true when one of them matched nothing.
@@ -1225,14 +1240,20 @@ def listed?(item, re)
     [*fields, *item.list("CATEGORIES")].any? { re.match?(it) }
 end
 
+# A task is listed by its due time, an event by its start.
+def listed_at(item)
+    first, second = item.name == "VTODO" ? %w[DUE DTSTART] : %w[DTSTART DUE]
+    item.line(first) || item.line(second)
+end
+
 def sort_key(item)
-    line = item.line("DTSTART") || item.line("DUE")
+    line = listed_at(item)
     [line ? CalDAV::When.of(line).first : Time.at(0), item.text("SUMMARY")]
 end
 
 def row(label, item)
     fields = if item.name == "VTODO"
-                 [starts(item), item["STATUS"] || "-"]
+                 [starts(item, listed_at(item)), item["STATUS"] || "-"]
              else
                  [span(item)]
              end

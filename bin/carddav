@@ -521,13 +521,16 @@ end
 
 def slash(url) = url.end_with?("/") ? url : "#{url}/"
 
-# $EMAIL, the address mail and git tools read; nil when unset or empty.
-def email = ENV.fetch("EMAIL", "").then { it.empty? ? nil : it }
+# A variable's value; nil when unset or empty, as for a shell.
+def given_env(name) = ENV.fetch(name, "").then { it.empty? ? nil : it }
+
+# $EMAIL, the address mail and git tools read.
+def email = given_env("EMAIL")
 
 # Without --url the server is found from the user's domain, so the
 # user must be given; with it, the URL's host can name the user too.
 def client
-    user = $opts[:user] || ENV.fetch("CARDDAV_USER", nil)
+    user = $opts[:user] || given_env("CARDDAV_USER")
     if (url = $opts[:url])
         url  = slash(url)
         home = URI(url).merge("../")
@@ -706,7 +709,7 @@ def edit_loop(dav, href, card, etag, path)
         system(*ENV.fetch("EDITOR", "vi").shellsplit, path) or
             die "editor failed; your copy is #{path}"
         return save_edit(dav, href, card, etag, path)
-    rescue CardDAV::Error, *NETWORK_ERRORS => e
+    rescue CardDAV::Error, ArgumentError, *NETWORK_ERRORS => e
         warn "#{$op.program_name}: #{e.message}"
         conflict = e.is_a?(CardDAV::HTTPError) && e.status == 412
         die "#{conflict ? "the card changed on the server; " : ""}" \

@@ -96,6 +96,14 @@ Personal	2026-11-12 14:00-15:00	Team meeting	team-1" \
 cal -T list
 check_eq "$out" "2026-11-11 18:00	NEEDS-ACTION	Buy milk	milk-1" \
     "-T list: the tasks, every one without a window"
+printf '%s\r\n' BEGIN:VCALENDAR VERSION:2.0 BEGIN:VTODO UID:tax-1 \
+    'SUMMARY:Tax return' DTSTART:20261101T090000Z DUE:20261120T120000Z \
+    STATUS:IN-PROCESS END:VTODO END:VCALENDAR > "$cals/Default/tax.ics"
+cal -T list
+check_eq "$out" "2026-11-11 18:00	NEEDS-ACTION	Buy milk	milk-1
+2026-11-20 12:00	IN-PROCESS	Tax return	tax-1" \
+    "-T list: a task with a start shows its due date, and sorts on it"
+rm -f -- "$cals/Default/tax.ics"
 # shellcheck disable=SC2086
 cal $nov -j list
 check_rc 0 "-j list: succeeds"
@@ -140,6 +148,25 @@ cal add -T -S 'Call back' --due '2026-11-15 17:00'
 check_rc 0 "add -T: a task"
 check_in "$(cat "$cals/Default"/*.ics)" "DUE;TZID=UTC:20261115T170000" \
     "add -T: --due"
+
+cal add -S Wrong --start '2026-11-14 12:00' --due '2026-11-15 17:00'
+check_rc 2 "add --due, an event: exit 2"
+check_in "$err" "--due does not apply to an event" \
+    "add --due, an event: said so"
+check_not_in "$(verbs)" "PUT" "add --due, an event: nothing stored"
+saved=$(cat "$cals/Default/milk.ics")
+for opt in --end --duration; do
+    case $opt in
+        --end) value='2026-11-12 10:00' ;;
+        *) value=1h ;;
+    esac
+    cal set milk-1 "$opt" "$value"
+    check_rc 2 "set $opt, a task: exit 2"
+    check_in "$err" "$opt does not apply to a task" \
+        "set $opt, a task: said so"
+    check_eq "$(cat "$cals/Default/milk.ics")" "$saved" \
+        "set $opt, a task: the task unchanged"
+done
 
 cal -B"$tmp/kept" set dentist-1 -l 'Rue Neuve' --alarm 15m
 check_rc 0 "set: succeeds"
@@ -250,6 +277,13 @@ cal props --color '#12345'
 check_rc 2 "props --color, five digits: exit 2"
 cal props --color '#abc'
 check_in "$out" "color	#abc" "props --color: three digits, #RGB, set"
+cp "$cals/Default/.props" "$tmp/props.saved"
+echo refused=displayname >> "$cals/Default/.props"
+cal props --name Refused
+check_rc 1 "props, refused by a server writing D:: exit 1"
+check_in "$err" "PROPPATCH refused: displayname (403)" \
+    "props, refused by a server writing D:: the property named"
+mv -f -- "$tmp/props.saved" "$cals/Default/.props"
 
 # --- the options' order, times and series ----------------------------------
 
@@ -502,6 +536,11 @@ export CALDAV_USER=env@example.org
 : > "$dav_log"
 run caldav -U "$url" calendars
 check_in "$(cat "$dav_log")" "user=env@example.org" "EMAIL: after CALDAV_USER"
+export CALDAV_USER=
+: > "$dav_log"
+run caldav -U "$url" calendars
+check_in "$(cat "$dav_log")" "user=mail@example.org" \
+    "an empty CALDAV_USER: as if unset, EMAIL the user"
 unset CALDAV_USER
 export EMAIL=nodomain
 run caldav calendars < /dev/null

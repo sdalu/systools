@@ -224,6 +224,16 @@ EOF
         check_eq "$(cat "$books/Default/hedy.vcf")" "$saved" \
             "edit, $ed: the card unchanged"
     done
+    cat > "$tmp/ed-latin1" <<'EOF'
+#!/bin/sh
+awk '/^FN:/ { printf "FN:Ren\351\n"; next } { print }' "$1" > "$1.new"
+mv -f -- "$1.new" "$1"
+EOF
+    EDITOR="sh $tmp/ed-latin1" dav edit hedy-1
+    check_rc 1 "edit, a file not in UTF-8: exit 1"
+    check_in "$err" "your edits are kept in" \
+        "edit, a file not in UTF-8: the copy named"
+    check_not_in "$(verbs)" "PUT" "edit, a file not in UTF-8: nothing stored"
 fi
 
 printf 'BEGIN:VCARD\r\nVERSION:3.0\r\nUID:l-1\r\nFN:Ren\351\r\nEND:VCARD\r\n' \
@@ -306,6 +316,11 @@ export CARDDAV_USER=env@example.org
 : > "$dav_log"
 run carddav -U "$url" books
 check_in "$(cat "$dav_log")" "user=env@example.org" "EMAIL: after CARDDAV_USER"
+export CARDDAV_USER=
+: > "$dav_log"
+run carddav -U "$url" books
+check_in "$(cat "$dav_log")" "user=mail@example.org" \
+    "an empty CARDDAV_USER: as if unset, EMAIL the user"
 unset CARDDAV_USER
 export EMAIL=nodomain
 run carddav books < /dev/null

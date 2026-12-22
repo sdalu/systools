@@ -8,7 +8,8 @@
 # A URL path is a path under ROOT.  A directory holding a .props file is
 # a collection, its lines "key=value": kind (calendar or addressbook),
 # displayname, components (VEVENT,VTODO), and calendar-color and
-# calendar-description, which PROPPATCH sets and removes.  Any other
+# calendar-description, which PROPPATCH sets and removes, and refused,
+# the names of those PROPPATCH answers 403 to, storing nothing.  Any other
 # file in a collection is a resource, its ETag a digest of its content.
 #
 # It answers what the tools send: PROPFIND (Depth 1: the collections
@@ -262,6 +263,10 @@ class Server
 
     def proppatch(req)
         props = @store.props(req.path)
+        refused = props.fetch("refused", "").split(",")
+                       .select { req.body.include?(":#{it}") }
+        return refusal(req.path, refused) if refused.any?
+
         names = %w[displayname calendar-color calendar-description]
         set, remove = req.body.split(/<d:remove\b/, 2)
         names.each do |name|
@@ -272,6 +277,17 @@ class Server
         @store.save_props(req.path, props)
         multistatus(["<d:response><d:href>#{req.path}</d:href>" \
                      "#{propstat(["<d:displayname/>"], 200)}</d:response>"])
+    end
+
+    # Written with the prefix D:, as servers other than this one may.
+    def refusal(path, names)
+        ["207 Multi-Status",
+         %(<?xml version="1.0"?>\n<D:multistatus xmlns:D="DAV:">) \
+         "<D:response><D:href>#{path}</D:href><D:propstat><D:prop>" \
+         "#{names.map { "<D:#{it}/>" }.join}</D:prop>" \
+         "<D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat>" \
+         "</D:response></D:multistatus>",
+         { "Content-Type" => "application/xml; charset=utf-8" }]
     end
 end
 
