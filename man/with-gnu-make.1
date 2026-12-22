@@ -1,4 +1,4 @@
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt WITH-GNU-MAKE 1
 .Os
 .Sh NAME
@@ -94,6 +94,11 @@ and
 .Pa gcc.d ,
 instead of
 .Pa ${XDG_CACHE_HOME:-~/.cache}/with-gnu-make/bin .
+A relative
+.Ev SHIM_DIR
+is taken from the current directory; a relative
+.Ev XDG_CACHE_HOME
+is ignored, as the XDG Base Directory specification has it.
 .El
 .Sh EXIT STATUS
 The exit status of

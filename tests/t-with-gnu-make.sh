@@ -71,6 +71,30 @@ check_in "$err" "refusing to shim a path containing a quote" \
     "a quote in the gmake path: refused, not written into a shim"
 PATH=$base
 
+# A relative SHIM_DIR is taken from the current directory; a relative
+# XDG_CACHE_HOME is ignored, as the XDG spec has it, for ~/.cache.
+# shellcheck disable=SC2016  # $PATH is the inner shell's
+shim_entry='printf "%s\n" "$PATH" | tr : "\n" | grep make.d'
+was=$(pwd)
+was_home=$HOME
+mkdir -p "$tmp/work"
+cd "$tmp/work" || exit 1
+PATH=$tmp/bsd:$base
+export GNU_MAKE="$tmp/gnu/gmake" SHIM_DIR=rel
+run with-gnu-make sh -c "$shim_entry"
+check_eq "$out" "$tmp/work/rel/make.d" \
+    "a relative SHIM_DIR: made absolute from the current directory"
+unset SHIM_DIR
+export XDG_CACHE_HOME=cache HOME="$tmp/home"
+run with-gnu-make sh -c "$shim_entry"
+check_eq "$out" "$tmp/home/.cache/with-gnu-make/bin/make.d" \
+    "a relative XDG_CACHE_HOME: ignored, ~/.cache instead"
+unset XDG_CACHE_HOME
+HOME=$was_home
+export SHIM_DIR="$tmp/shims"
+PATH=$base
+cd "$was" || exit 1
+
 run with-gnu-make
 check_rc 2 "no command: a usage error"
 run with-gnu-make -h

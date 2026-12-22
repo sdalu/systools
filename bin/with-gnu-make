@@ -21,7 +21,19 @@ set -eu
 
 : "${GNU_MAKE:=gmake}"
 : "${SHIM_CC:=cc}"
-: "${SHIM_DIR:=${XDG_CACHE_HOME:-$HOME/.cache}/with-gnu-make/bin}"
+# A relative entry on PATH would find the shims only from this directory:
+# a relative XDG_CACHE_HOME is invalid, as the XDG spec says, and the
+# default applies; a relative SHIM_DIR is taken from here.
+cache_home=${XDG_CACHE_HOME-}
+case $cache_home in
+    /*) ;;
+    *) cache_home=$HOME/.cache ;;
+esac
+: "${SHIM_DIR:=$cache_home/with-gnu-make/bin}"
+case $SHIM_DIR in
+    /*) ;;
+    *) SHIM_DIR=$(pwd)/$SHIM_DIR ;;
+esac
 
 usage() {
     printf 'usage: %s command [arg...]\n' "${0##*/}"
