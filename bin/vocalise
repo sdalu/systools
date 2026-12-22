@@ -524,7 +524,13 @@ espeak_voices() {
     local bin
     bin=$(espeak_bin)
     [ -n "$bin" ] || return 1
-    "$bin" --voices="$1" 2>/dev/null | awk 'NR > 1'
+    "$bin" --voices="$(espeak_code "$1")" 2>/dev/null | awk 'NR > 1'
+}
+
+# espeak-ng knows a region only after a hyphen: en-US and en-us name
+# its American English, en_US names nothing.
+espeak_code() {
+    printf '%s\n' "$1" | tr _ -
 }
 
 espeak_can() {
@@ -1034,7 +1040,7 @@ normalise_rate() {
             die "ffmpeg could not resample to $rate Hz" \
                 "${tempo:+at tempo $tempo}"
     else
-        [ "$rate_given" = no ] ||
+        [ "$rate_given" = no ] || [ "$quiet" = yes ] ||
             warn "no ffmpeg: keeping the engine's own $actual Hz"
         rate=$actual
         mv -- "$tmpdir/engine.wav" "$tmpdir/out.wav"
@@ -1377,16 +1383,22 @@ transcode() {
     local dest out src codec tool
     src=$tmpdir/out.wav
     dest=$1
-    # "-" means stdout to all of these.
-    if [ "$dest" = - ]; then
-        out=-
-    else
-        out=$tmpdir/encoded
-    fi
     tool=$(encoder_for "$format")
     [ -n "$tool" ] ||
         die "no encoder for $format: install ffmpeg, or the encoder" \
             "for that format (lame, vorbis-tools, opus-tools, flac)"
+    # "-" means stdout to all of these. The MP4 family's muxers seek
+    # back to write their index, which a pipe cannot do, so for them
+    # stdout gets a finished file.
+    out=$tmpdir/encoded
+    if [ "$dest" = - ]; then
+        out=-
+        if [ "$tool" = ffmpeg ]; then
+            case $(ffmpeg_muxer "$format") in
+                ipod|mp4|mov) out=$tmpdir/encoded ;;
+            esac
+        fi
+    fi
 
     case $tool in
         ffmpeg)
@@ -1421,7 +1433,11 @@ transcode() {
                 flac "$@" -o "$out" "$src"
             fi ;;
     esac || die "$tool could not write $format"
-    [ "$dest" = - ] || place "$out" "$dest"
+    if [ "$dest" != - ]; then
+        place "$out" "$dest"
+    elif [ "$out" != - ]; then
+        cat -- "$out" || die "could not write $format to stdout"
+    fi
 }
 
 # Is there any tool on this machine that can drive this output?
@@ -1587,6 +1603,12 @@ main() {
         *) bad "unknown engine: $engine" \
                "(auto offline local riva piper espeak)" ;;
     esac
+    # cp would write the audio into a directory under a name of its own.
+    case $output in
+        ''|-) ;;
+        *) [ ! -d "$output" ] ||
+               bad "-o names a directory, not a file: $output" ;;
+    esac
     # Fetching is about the voice collection, not about speaking, so it
     # runs before any engine is chosen and needs no text.
     if [ "$fetch" = yes ] || [ "$listremote" = yes ]; then
@@ -1692,7 +1714,7 @@ main() {
                     "use -v"
             fi ;;
         espeak)
-            [ -n "$voice" ] || voice=$language ;;
+            [ -n "$voice" ] || voice=$(espeak_code "$language") ;;
         piper)
             case $voice in
                 '')    piper_model=$(piper_voices "$language" | sed -n '1p')
@@ -1745,7 +1767,7 @@ main() {
     esac
     if [ -n "$kbps" ]; then
         case $format in
-            wav)  warn "-b has no effect on wav" ;;
+            wav)  [ "$quiet" = yes ] || warn "-b has no effect on wav" ;;
             flac) [ "$kbps" -le 8 ] ||
                       bad "flac takes a compression level 0-8, not $bitrate" ;;
         esac

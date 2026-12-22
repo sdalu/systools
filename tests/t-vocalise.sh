@@ -223,6 +223,21 @@ done
 say -l de_DE -o "$wav" 'Hallo.'
 check_in "$(cat "$CURL_ARGV")" "https://nvr-tts-de-de." "-l de_DE: Riva's German host"
 
+# espeak-ng knows only the - spelling of a region (pt-BR, never pt_BR):
+# -l is handed to it that way, its case kept.
+export ESPEAK_LANGS='pt-BR en-US'
+for l in pt_BR en_US; do
+    say -E espeak -l "$l" -o "$wav" 'Hi.'
+    check_rc 0 "-E espeak -l $l: succeeds"
+    check_in "$(cat "$ESPEAK_LOG")" "-v $(printf '%s' "$l" | tr _ -) -w " \
+        "-E espeak -l $l: espeak-ng given the - spelling"
+done
+say -E local -l en_US -o "$wav" 'Hi.'
+check_rc 0 "-E local -l en_US: succeeds"
+check_in "$(cat "$ESPEAK_LOG")" "-v en-US -w " "-E local -l en_US: espeak-ng speaks"
+check_eq "$(requests)" 0 "-E local -l en_US: nothing sent"
+export ESPEAK_LANGS='fr nl'
+
 # piper voices: fr_FR-siwis-medium installed in pv1, nothing for English.
 mkdir -p "$tmp/pv1" "$tmp/pv2" "$tmp/other" "$tmp/dl"
 for d in pv1 pv2 other; do
@@ -345,6 +360,16 @@ say -f aac -o - 'Hi.'
 check_in "$(cat "$FFMPEG_LOG")" "-f adts -" "-f aac to stdout: the adts muxer"
 say -o "$tmp/x.m4a" 'Hi.'
 check_in "$(cat "$FFMPEG_LOG")" "-f ipod " "-o x.m4a: the ipod muxer"
+# The MP4 family's muxers seek back to write their index, which a pipe
+# cannot do: ffmpeg writes a file, and that file goes to stdout.
+for f in m4a:ipod m4b:ipod mp4:mp4 mov:mov; do
+    say -f "${f%:*}" -o - 'Hi.'
+    check_rc 0 "-f ${f%:*} to stdout: succeeds"
+    check_in "$(cat "$FFMPEG_LOG")" "-f ${f#*:} $TMPDIR/" \
+        "-f ${f%:*} to stdout: ffmpeg given a file, not -"
+    check_eq "$(printf '%s' "$out" | head -c 7)" "FFMPEG:" \
+        "-f ${f%:*} to stdout: the file's audio on stdout"
+done
 
 # A relative -o with a colon is a file, not an ffmpeg protocol. This
 # ffmpeg refuses such a name, as the real one does.
@@ -440,7 +465,34 @@ else
     check_in "$err" "espeak cannot speak slower than 46% without ffmpeg" \
         "espeak -s 0.25, no ffmpeg: said so"
     check_not_in "$(cat "$ESPEAK_LOG")" "-w " "espeak -s 0.25, no ffmpeg: espeak not run"
+    # -r cannot be met without ffmpeg: said so, unless -q.
+    PATH=$tmp/noff:/bin:/usr/bin
+    say -l fr -r 44100 -o "$wav" 'Bonjour.'
+    say_err=$err
+    say -q -l fr -r 44100 -o "$wav" 'Bonjour.'
+    PATH=$saved_path
+    check_in "$say_err" "no ffmpeg: keeping the engine's own 22050 Hz" \
+        "-r 44100, no ffmpeg: said so"
+    check_rc 0 "-q -r 44100, no ffmpeg: succeeds"
+    check_eq "$err" "" "-q -r 44100, no ffmpeg: nothing on stderr"
 fi
+say -q -b 128k -o "$wav" 'Hi.'
+check_rc 0 "-q -b 128k, wav: succeeds"
+check_eq "$err" "" "-q -b 128k, wav: nothing on stderr"
+say -b 128k -o "$wav" 'Hi.'
+check_in "$err" "-b has no effect on wav" "-b 128k, wav: said so"
+
+# An -o that is a directory is refused before anything is spoken, and
+# nothing is written into it.
+mkdir -p "$tmp/odir"
+for args in '' '-f mp3'; do
+    # shellcheck disable=SC2086  # each case is a word list
+    say $args -o "$tmp/odir" 'Hi.'
+    check_rc 2 "-o a directory [$args]: a usage error"
+    check_eq "$(requests)" 0 "-o a directory [$args]: nothing sent"
+    check_eq "$(ls -A "$tmp/odir")" "" \
+        "-o a directory [$args]: nothing written into it"
+done
 
 for args in '-A bogus' '-E bogus' '-r 7000' '-r abc' '-b x' '-f flac -b 9' \
     '-s 3' '-s abc' '-z'; do

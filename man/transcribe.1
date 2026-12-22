@@ -55,6 +55,10 @@ conversion alone; with
 .Fl n
 it is not converted, and needs
 .Fl q .
+.Pa /dev/stdin
+is read by the conversion from
+.Nm Ns 's
+own stdin.
 A name with a colon is a file, never an ffmpeg protocol.
 .Ss Credentials
 The API token is the first found of:
@@ -139,7 +143,7 @@ Upload the file as it is, without resampling it.
 Write the transcript to
 .Ar file
 instead of stdout.
-It takes one input only.
+It takes one input only, and a directory is refused.
 The transcript is written to
 .Ar file
 only once the request has succeeded, so a failed run leaves an earlier
@@ -218,7 +222,7 @@ stderr.
 .It 2
 A usage error: an unknown format, a prompt over 900 characters, or
 .Fl o
-with more than one file.
+with more than one file or naming a directory.
 .It 130
 Interrupted.
 .El

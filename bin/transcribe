@@ -311,8 +311,15 @@ stage() {
 
     if [ "$convert" = yes ] && command -v ffmpeg >/dev/null 2>&1; then
         dst=$stem.flac
-        ffmpeg -loglevel error -y -i "$src" -ar 16000 -ac 1 "$dst" \
-            </dev/null || die "ffmpeg failed on $1"
+        # ffmpeg reads keys from its stdin, so it gets /dev/null, except
+        # when its stdin is the audio itself.
+        if [ "$1" = /dev/stdin ]; then
+            ffmpeg -loglevel error -y -nostdin -i "$src" -ar 16000 -ac 1 \
+                "$dst" || die "ffmpeg failed on $1"
+        else
+            ffmpeg -loglevel error -y -i "$src" -ar 16000 -ac 1 "$dst" \
+                </dev/null || die "ffmpeg failed on $1"
+        fi
     else
         dst=$stem.$(extension "$1")
         ln -s -- "$(abspath "$src")" "$dst"
@@ -464,6 +471,9 @@ main() {
     [ "$#" -gt 0 ] || usage
     [ -z "$output" ] || [ "$#" -eq 1 ] ||
         bad "-o takes a single input file (got $#)"
+    # cp would write the transcript into a directory under its own name.
+    [ -z "$output" ] || [ ! -d "$output" ] ||
+        bad "-o names a directory, not a file: $output"
 
     case $format in
         text|json|verbose_json|srt|vtt) ;;

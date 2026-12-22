@@ -184,6 +184,14 @@ for args in "-f srtx $clip" "-o $tmp/o $clip $clip" "-p $long $clip" '' \
     check_rc 2 "refuses [${args%% *}] as a usage error"
     check_eq "$(argv)" "" "refuses [${args%% *}]: curl not run"
 done
+# An -o that is a directory is refused before anything is sent, and
+# nothing is written into it.
+mkdir -p "$tmp/odir"
+tr_ -q -o "$tmp/odir" "$clip"
+check_rc 2 "-o a directory: a usage error"
+check_eq "$(argv)" "" "-o a directory: curl not run"
+check_eq "$(ls -A "$tmp/odir")" "" "-o a directory: nothing written into it"
+
 # A relative name with a colon is a file, not an ffmpeg protocol: it
 # reaches ffmpeg as ./name.
 here=$(pwd)
@@ -224,6 +232,22 @@ export PATH="$saved_path"
 check_rc 0 "a named pipe: succeeds"
 check_eq "$out" "hello world" "a named pipe: transcribed"
 check_in "$err" "fifo - 2.0 s audio" "a named pipe: the staged copy's duration"
+
+# /dev/stdin is the tool's own stdin, which ffmpeg reads: the audio
+# uploaded is what came in. This curl keeps a copy of the upload.
+mkdir -p "$tmp/keep"
+# shellcheck disable=SC2016  # the script's own expansions
+printf '%s\n' '#!/bin/sh' 'for a; do' \
+    '    case $a in file=@*) cp -- "${a#file=@}" "$UPLOAD" ;; esac' \
+    'done' "exec '$fakes/curl' \"\$@\"" > "$tmp/keep/curl"
+chmod +x "$tmp/keep/curl"
+export PATH="$tmp/keep:$PATH" UPLOAD="$tmp/upload"
+tr_ -q /dev/stdin < "$clip"
+export PATH="$saved_path"
+check_rc 0 "a file named /dev/stdin: succeeds"
+check_eq "$(cat -- "$UPLOAD" 2> /dev/null)" "FFMPEG:RIFF...." \
+    "a file named /dev/stdin: transcribed"
+unset UPLOAD
 
 run transcribe -M
 check_eq "$out" "whisper-large-v3" "-M: the model these flags select"

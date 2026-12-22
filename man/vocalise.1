@@ -323,6 +323,10 @@ and
 .Ql vorbis
 are
 .Ql ogg .
+The MP4 family
+.Pq Ql m4a , Ql m4b , Ql mp4 , Ql mov
+is written to a file even on its way to stdout, since its muxer seeks
+back to write the index and a pipe cannot be seeked.
 .It Fl h
 Print the usage, with the voice path and where the credentials are
 read from, and exit.
@@ -349,6 +353,13 @@ and anything the local engines know elsewhere, such as
 .Ql pt-br
 or
 .Ql nl .
+espeak-ng is given the tag with
+.Ql -
+before a region, the only spelling it knows,
+so
+.Ql pt_BR
+reaches it as
+.Ql pt-BR .
 .It Fl m Ar model
 The Riva model, instead of the one for
 .Fl l .
@@ -356,7 +367,8 @@ The Riva model, instead of the one for
 Write the audio to
 .Ar file ,
 or to stdout when it is
-.Ql - .
+.Ql - ;
+a directory is refused.
 The file is written only once the audio is complete and encoded, so a
 failed run leaves an existing one as it was; written over, it keeps
 its mode.
@@ -493,7 +505,9 @@ answer is shown on stderr.
 .It 2
 A usage error: an unknown engine or output, a speed, rate or
 .Fl b
-out of range or unreadable, or no text and stdin a terminal.
+out of range or unreadable, an
+.Fl o
+naming a directory, or no text and stdin a terminal.
 .It 130
 Interrupted.
 .El
