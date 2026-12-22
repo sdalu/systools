@@ -80,25 +80,37 @@ pnm_dims() {
             END { exit !found }'
 }
 
-# encode SRC DEST QUALITY — with the encoder this run found
+# encode SRC DEST QUALITY — with the encoder this run found.  The page
+# is written to a temporary file beside DEST and renamed into place, so
+# a failed encoder or an interrupt never leaves a partial file under
+# DEST's name.
 encode() {
-    local why
+    local why dir name
+    dir=${2%/*}
+    name=${2##*/}
+    part=$(mktemp "$dir/.$name.XXXXXX") ||
+        die "cannot create a temporary file in $dir"
+    chmod "$filemode" "$part"
     case $encoder in
     magick)
-        # magick reads a % in its output path, the directory's included,
-        # as a frame-number template: it writes under $tmp, as it does
-        # for the downsampling, and the file is moved into place.
+        # magick reads a % in a path, the directory's included, as a
+        # frame-number template: it runs inside $tmp on relative names
+        # that hold none, and its result is copied into the temporary file.
         rm -f -- "$tmp/encode.jpg"
-        magick "$1" -quality "$3" -sampling-factor "$sampling" \
-            -interlace JPEG -define jpeg:optimize-coding=true -strip \
-            "$tmp/encode.jpg" && [ -s "$tmp/encode.jpg" ] &&
-            mv -f -- "$tmp/encode.jpg" "$2"
+        (cd -- "$tmp" && magick "./${1##*/}" -quality "$3" \
+            -sampling-factor "$sampling" -interlace JPEG \
+            -define jpeg:optimize-coding=true -strip ./encode.jpg) &&
+            [ -s "$tmp/encode.jpg" ] && cat -- "$tmp/encode.jpg" > "$part"
         ;;
     *)
         "$encoder" -quality "$3" -optimize -progressive \
-            -sample "$sampling" -outfile "$2" "$1"
+            -sample "$sampling" -outfile "$part" "$1"
         ;;
-    esac 2> "$tmp/encode.err" && [ -s "$2" ] && return
+    esac 2> "$tmp/encode.err" && [ -s "$part" ] &&
+        mv -f -- "$part" "$2" && {
+            part=
+            return 0
+        }
     why=$(cat "$tmp/encode.err")
     die "$encoder: ${why:-nothing written to $2}"
 }
@@ -186,7 +198,7 @@ render() {
 # resample SRC — Lanczos down to the target; prints the result's path
 resample() {
     local small="$tmp/small.$ext"
-    set -- "$1"
+    set -- "./${1##*/}"
     [ "$linear" -eq 0 ] || set -- "$@" -colorspace RGB
     set -- "$@" -filter Lanczos -resize "${max_px}x${max_px}>"
     if [ "$linear" -eq 1 ]; then
@@ -196,7 +208,10 @@ resample() {
             set -- "$@" -colorspace sRGB
         fi
     fi
-    magick "$@" -strip "$small" 2> "$tmp/resample.err" && [ -s "$small" ] ||
+    # Inside $tmp, on relative names: magick reads a % in a path,
+    # TMPDIR's included, as a frame-number template.
+    (cd -- "$tmp" && magick "$@" -strip "./small.$ext") \
+        2> "$tmp/resample.err" && [ -s "$small" ] ||
         die "magick: $(cat "$tmp/resample.err")"
     printf '%s\n' "$small"
 }
@@ -297,6 +312,8 @@ if [ -z "$prefix" ]; then
 fi
 
 if [ "$gray" -eq 1 ]; then ext=pgm; else ext=ppm; fi
+# mktemp makes a 0600 file; the pages get the mode a plain write would.
+filemode=$(printf '%o' $((0666 & ~$(umask))))
 resample=$(awk -v x="$oversample" -v l="$linear" \
     'BEGIN { print (x + 0 > 1 || l) ? 1 : 0 }')
 target_px=$(awk -v px="$max_px" -v x="$oversample" \
@@ -331,7 +348,8 @@ done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pdf2jpg.XXXXXX") ||
     die "cannot create a temporary directory"
-trap 'rm -rf -- "$tmp"' EXIT
+part=
+trap 'rm -rf -- "$tmp"; [ -z "$part" ] || rm -f -- "$part"' EXIT
 trap 'printf "%s: interrupted\n" "$prog" >&2; exit 130' INT
 trap 'exit 1' HUP TERM
 

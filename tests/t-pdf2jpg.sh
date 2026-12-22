@@ -194,6 +194,34 @@ check_in "$out" "q=15  1500 bytes" "-s unreachable: written at the floor"
 check_in "$err" "./doc.jpg exceeds cap at lowest quality" "-s unreachable: said so"
 check_eq "$(ls -A "$TMPDIR")" "" "no temporary file is left behind"
 
+# An encoder that writes half a file and fails: nothing is left, under
+# the final name or any other, in the destination.
+mkdir -p "$tmp/half"
+cat > "$tmp/half/cjpeg" <<'STUB'
+#!/bin/sh
+if [ "${1-}" = -version ]; then
+    printf 'libjpeg-turbo version 3.1.4\n' >&2
+    exit 0
+fi
+while [ "$#" -gt 1 ]; do
+    case $1 in -outfile) out=$2 ;; esac
+    shift
+done
+head -c 50 /dev/zero > "$out"
+exit 1
+STUB
+chmod 755 "$tmp/half/cjpeg"
+PATH=$tmp/half:$base
+p2j '596x842' -w 600 -o out
+PATH=$base
+check_rc 1 "cjpeg fails half way: exit 1"
+check_eq "$(ls -A "$tmp/w/out")" "" \
+    "cjpeg fails half way: no JPEG and no temporary file in the destination"
+check_eq "$(ls -A "$TMPDIR")" "" "cjpeg fails half way: no work directory left"
+p2j '596x842' -w 600
+check_eq "$(ls -A "$tmp/w/out" 2> /dev/null; jpgs)" "./doc.jpg " \
+    "a good run leaves the page under its name and nothing else beside it"
+
 # mozjpeg beside libjpeg's cjpeg: its own log and its own -version
 mkdir -p "$tmp/moz"
 printf '#!/bin/sh\nCJPEG_LOG=%s CJPEG_VERSION=%s exec %s "$@"\n' \
@@ -262,6 +290,50 @@ else
         "no cjpeg, -o with %: magick's output path carries no %"
     check_eq "$(jpgs)" "./out%d/doc.jpg " "no cjpeg, -o with %: written as named"
     rm -rf -- "$tmp/w/out%d"
+    # A magick that refuses any argument holding a %, as the real one reads
+    # it as a template: a % in -o and in TMPDIR, resampling or not.
+    mkdir -p "$tmp/strict"
+    cat > "$tmp/strict/magick" <<STUB
+#!/bin/sh
+for a; do
+    case \$a in *%*) printf 'magick: a %% in %s\n' "\$a" >&2; exit 1 ;; esac
+done
+exec $fakes/magick "\$@"
+STUB
+    chmod 755 "$tmp/strict/magick"
+    saved_tmpdir=$TMPDIR
+    TMPDIR="$tmp/sc%d"
+    mkdir -p "$TMPDIR"
+    for x in 1 2; do
+        PATH=$tmp/strict:$nocjpeg
+        p2j '596x842' -w 600 -x "$x" -o 'out%d'
+        PATH=$base
+        check_rc 0 "no cjpeg, % in -o and TMPDIR, -x $x: succeeds"
+        check_eq "$(jpgs)" "./out%d/doc.jpg " \
+            "no cjpeg, % in -o and TMPDIR, -x $x: written as named"
+        check_eq "$(ls -A "$tmp/w/out%d")" "doc.jpg" \
+            "no cjpeg, % in -o and TMPDIR, -x $x: nothing else beside it"
+        rm -rf -- "$tmp/w/out%d"
+    done
+    check_eq "$(ls -A "$TMPDIR")" "" "no cjpeg, % in TMPDIR: no work directory left"
+    TMPDIR=$saved_tmpdir
+    # A magick that writes half a file and fails: no JPEG, no temporary file.
+    mkdir -p "$tmp/halfmagick"
+    cat > "$tmp/halfmagick/magick" <<STUB
+#!/bin/sh
+for dest; do :; done
+case \$dest in
+*.jpg) head -c 50 /dev/zero > "\$dest"; exit 1 ;;
+esac
+exec $fakes/magick "\$@"
+STUB
+    chmod 755 "$tmp/halfmagick/magick"
+    PATH=$tmp/halfmagick:$nocjpeg
+    p2j '596x842' -w 600 -x 1 -o out
+    PATH=$base
+    check_rc 1 "no cjpeg, magick fails half way: exit 1"
+    check_eq "$(ls -A "$tmp/w/out")" "" \
+        "no cjpeg, magick fails half way: no JPEG and no temporary file"
     # A magick that succeeds and writes nothing: the error says so.
     mkdir -p "$tmp/mute"
     # shellcheck disable=SC2016  # the expansions are the stand-in's own
