@@ -73,7 +73,8 @@ wireless_interfaces() {
 
 # decode_bytes TEXT — TEXT with each \xNN escape replaced by its byte;
 # fails on a malformed escape, or one for a NUL a shell string cannot
-# hold.  The escapes become printf %b's \0ooo octal ones.
+# hold.  The escapes become printf %b's \0ooo octal ones, all three
+# digits written so that a digit after one is not read into it.
 decode_bytes() {
     local format
     format=$(printf '%s\n' "$1" | LC_ALL=C awk '{
@@ -88,7 +89,7 @@ decode_bytes() {
                 + index(digits, substr(hex, 3, 1))
             if (n == 0)
                 exit 1
-            out = out substr(s, 1, i - 1) sprintf("\\0%o", n)
+            out = out substr(s, 1, i - 1) sprintf("\\0%03o", n)
             s = substr(s, i + 4)
         }
         print out s

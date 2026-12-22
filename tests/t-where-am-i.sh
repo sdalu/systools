@@ -174,6 +174,12 @@ printf '%s\n' 'Connected to 02:00:00:00:00:03 (on wlp2s0)' \
     '	SSID: Caf\xc3\xa9 Wi Fi' '	freq: 5180' > "$IW_DIR/wlp2s0"
 wai
 check_eq "$out" cafe "Linux, iw, an SSID with escaped bytes: matched once decoded"
+printf 'tab Net\t5G\n' >> "$conf"
+printf '%s\n' 'Connected to 02:00:00:00:00:03 (on wlp2s0)' \
+    '	SSID: Net\x095G' '	freq: 5180' > "$IW_DIR/wlp2s0"
+wai
+check_eq "$out" tab "Linux, iw, an escaped byte before a digit: the digit stays apart"
+sed '/^tab /d' "$conf" > "$conf.new" && mv -- "$conf.new" "$conf"
 printf '%s\n' 'Connected to 02:00:00:00:00:03 (on wlp2s0)' \
     '	SSID: eduroam' '	freq: 5180' > "$IW_DIR/wlp2s0"
 check_eq "$(cat "$IW_LOG")" "dev wlp2s0 link" "Linux: only the wireless interface asked"
