@@ -291,9 +291,13 @@ is never kept. The copy is `cat`, not `mv`: a new file gets the umask's
 mode rather than the temporary file's 0600, and an existing one keeps its
 own. Writing the output over the input is refused outright, symlinks
 included, because Ghostscript would read the file it is truncating.
-Ghostscript has no `--`, and reads an argument starting with `@` as a
-file of arguments, so an input named `-x.pdf` or `@x.pdf` is passed as
-`./-x.pdf` or `./@x.pdf`.
+Ghostscript has no `--`, reads an argument starting with `@` as a file
+of arguments, and opens a name starting with `%` as a device -- with
+`%pipe%CMD` running CMD, `-dSAFER` or not. So every relative input is
+passed with `./` before it, as vocalise does, rather than only the names
+whose first character is known to be dangerous today: `-x.pdf` reaches
+it as `./-x.pdf`, `%pipe%cmd` as `./%pipe%cmd`. pdf2jpg hands its input
+to gs the same way.
 
 
 ## is-docked: three signals, read where each system keeps them

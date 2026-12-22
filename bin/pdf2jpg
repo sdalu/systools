@@ -85,20 +85,20 @@ encode() {
     local why
     case $encoder in
     magick)
-        # magick reads a % in its output path as a frame-number template:
-        # it writes to a name without one, beside DEST, moved into place.
-        partial=${2%/*}/.pdf2jpg.$$.jpg
+        # magick reads a % in its output path, the directory's included,
+        # as a frame-number template: it writes under $tmp, as it does
+        # for the downsampling, and the file is moved into place.
+        rm -f -- "$tmp/encode.jpg"
         magick "$1" -quality "$3" -sampling-factor "$sampling" \
             -interlace JPEG -define jpeg:optimize-coding=true -strip \
-            "$partial" && [ -s "$partial" ] && mv -f -- "$partial" "$2" &&
-            partial=
+            "$tmp/encode.jpg" && [ -s "$tmp/encode.jpg" ] &&
+            mv -f -- "$tmp/encode.jpg" "$2"
         ;;
     *)
         "$encoder" -quality "$3" -optimize -progressive \
             -sample "$sampling" -outfile "$2" "$1"
         ;;
     esac 2> "$tmp/encode.err" && [ -s "$2" ] && return
-    [ -z "$partial" ] || rm -f -- "$partial"
     why=$(cat "$tmp/encode.err")
     die "$encoder: ${why:-nothing written to $2}"
 }
@@ -265,13 +265,15 @@ if [ "$#" -ne 1 ]; then
     exit 2
 fi
 input=$1
-# gs reads a leading - as an option (and skips it), with no -- to say
-# otherwise, and a leading @ as a file of arguments; magick reads a
-# leading - in its output path as an option too: both are given paths
-# that cannot start so.
+# gs reads a leading - as an option (and skips it), a leading @ as a
+# file of arguments and a leading % as a device (%pipe%CMD runs CMD,
+# -dSAFER or not), with no -- to say otherwise: every relative path
+# starts with ./.
 case $input in
--* | @*) input=./$input ;;
+/*) ;;
+*) input=./$input ;;
 esac
+# A -o starting with - is written to, and reported, as ./dir.
 case $outdir in
 -*) outdir=./$outdir ;;
 esac
@@ -329,8 +331,7 @@ done
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pdf2jpg.XXXXXX") ||
     die "cannot create a temporary directory"
-partial=
-trap 'rm -rf -- "$tmp"; [ -z "$partial" ] || rm -f -- "$partial"' EXIT
+trap 'rm -rf -- "$tmp"' EXIT
 trap 'printf "%s: interrupted\n" "$prog" >&2; exit 130' INT
 trap 'exit 1' HUP TERM
 

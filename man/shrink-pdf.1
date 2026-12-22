@@ -40,10 +40,20 @@ link, is refused: Ghostscript would read the file being truncated.
 An
 .Ar infile
 whose name starts with
-.Ql -
-or
+.Ql - ,
 .Ql @
-is read as a file, not as an option or a file of arguments.
+or
+.Ql %
+is read as a file, not as an option, a file of arguments or a
+Ghostscript device such as
+.Ql %pipe% :
+a relative name is given to Ghostscript as
+.Ql ./infile .
+Ghostscript's
+.Fl dSAFER
+then refuses to open a file named
+.Ql %pipe%... ,
+so such a name fails.
 .Sh OPTIONS
 .Bl -tag -width Ds
 .It Fl h

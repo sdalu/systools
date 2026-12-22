@@ -43,11 +43,11 @@ check_eq "$(jpgs)" "./doc-01.jpg ./doc-02.jpg ./doc-03.jpg " \
 check_in "$out" "./doc-01.jpg  424x600 px  q=92  9200 bytes" \
     "each page reported: path, size, quality, bytes"
 check_in "$out" "./doc-03.jpg  600x424 px" "a landscape page keeps its long edge at -w"
-check_in "$(log "$PDFTOPPM_LOG")" "-mono -r 72 doc.pdf" "the probe: one 72 dpi bilevel pass"
+check_in "$(log "$PDFTOPPM_LOG")" "-mono -r 72 ./doc.pdf" "the probe: one 72 dpi bilevel pass"
 check_in "$(log "$PDFTOPPM_LOG")" \
-    "-f 2 -l 2 -singlefile -scale-to 1200 -aa yes -aaVector yes doc.pdf" \
+    "-f 2 -l 2 -singlefile -scale-to 1200 -aa yes -aaVector yes ./doc.pdf" \
     "each page rendered at twice the target, anti-aliased"
-check_in "$(log "$PDFTOPPM_LOG")" "-cropbox -mono -r 72 doc.pdf" \
+check_in "$(log "$PDFTOPPM_LOG")" "-cropbox -mono -r 72 ./doc.pdf" \
     "the probe measures the crop box, the area gs renders"
 check_in "$(log "$PDFTOPPM_LOG")" "-cropbox -f 2 -l 2 -singlefile" \
     "each page rendered from its crop box, as gs does"
@@ -83,7 +83,7 @@ p2j '596x842' -w 600 -x 1.5
 check_in "$(log "$PDFTOPPM_LOG")" "-scale-to 900 " "-x 1.5: rendered at 900"
 
 p2j '596x842' -w 600 -g
-check_in "$(log "$PDFTOPPM_LOG")" "-aaVector yes -gray doc.pdf" "-g: rendered in gray"
+check_in "$(log "$PDFTOPPM_LOG")" "-aaVector yes -gray ./doc.pdf" "-g: rendered in gray"
 check_in "$(log "$MAGICK_LOG")" "raster.pgm " "-g: a PGM raster"
 p2j '596x842' -w 600 -L
 check_in "$(log "$MAGICK_LOG")" \
@@ -110,7 +110,7 @@ export PDFINFO_PAGES='595.3x841.2' PDFINFO_LOG="$tmp/pdfinfo.log"
 : > "$PDFINFO_LOG"
 p2j '596x842' -w 600 -x 1 -e gs
 unset PDFINFO_PAGES
-check_in "$(log "$PDFINFO_LOG")" "-f 1 -l 1 -box doc.pdf" \
+check_in "$(log "$PDFINFO_LOG")" "-f 1 -l 1 -box ./doc.pdf" \
     "-e gs: the page's exact crop box read by pdfinfo"
 check_in "$(log "$GS_ARGV")" "-r51.3552" \
     "-e gs, a 595.3x841.2 page: 600*72/841.2 dpi, not from the rounded 842"
@@ -153,6 +153,22 @@ check_eq "$(tail -n 1 "$GS_ARGV")" "./@in.pdf" \
     "a PDF named @in.pdf, -e gs: gs given ./@in.pdf, not an arguments file"
 check_eq "$(jpgs)" "./@in.jpg " "a PDF named @in.pdf: named @in.jpg"
 rm -f -- "$tmp/w/@in.pdf" "$tmp/w/@in.jpg"
+# gs opens a name starting with % as a device: %pipe%CMD runs CMD, -dSAFER
+# or not.  The real gs would; the stand-in records what it was given.
+cp -- "$tmp/w/doc.pdf" "$tmp/w/%pipe%touch MARK"
+export PDFTOPPM_PAGES='596x842'
+rm -f -- "$GS_ARGV"
+(cd "$tmp/w" && run pdf2jpg -w 600 -e gs '%pipe%touch MARK' &&
+    printf '%s\n' "$rc" > "$tmp/result")
+check_eq "$(cat "$tmp/result")" 0 "a PDF named %pipe%touch MARK, -e gs: succeeds"
+check_eq "$(tail -n 1 "$GS_ARGV")" "./%pipe%touch MARK" \
+    "a PDF named %pipe%touch MARK, -e gs: gs given ./%pipe%..., not a device"
+check_eq "$(test -e "$tmp/w/MARK" && echo made || echo none)" none \
+    "a PDF named %pipe%touch MARK: MARK is never created"
+rm -f -- "$tmp/w/%pipe%touch MARK" "$tmp/w/%pipe%touch MARK.jpg"
+p2j '596x842' -w 600 -e gs
+check_eq "$(tail -n 1 "$GS_ARGV")" "./doc.pdf" \
+    "-e gs: every relative input reaches gs with ./ before it"
 unset GS_OUTPUT
 
 p2j '596x842' -w 600 -s 5000
@@ -222,14 +238,11 @@ else
         "-quality 92 -sampling-factor 1x1 -interlace JPEG" \
         "no cjpeg: magick encodes"
     check_in "$err" "no cjpeg found, encoding with magick" "no cjpeg: a note says so"
-    # magick reads its last argument, the JPEG, as an option if it
-    # starts with -, so an -o like -out reaches it as ./-out.
+    # An -o like -out is a directory, not an option, to every tool.
     PATH=$nocjpeg
     p2j '596x842' -w 600 -x 1 -o -out
     PATH=$base
     check_rc 0 "no cjpeg, -o -out: succeeds"
-    check_in "$(log "$MAGICK_LOG")" "-strip ./-out/" \
-        "no cjpeg, -o -out: magick writes into ./-out"
     check_eq "$(jpgs)" "./-out/doc.jpg " "no cjpeg, -o -out: ./-out/doc.jpg written"
     rm -rf -- "$tmp/w/-out"
     # magick reads a % in its output path as a frame-number template.
@@ -240,6 +253,15 @@ else
     check_eq "$(grep -e '-quality' "$MAGICK_LOG" | grep -c %)" 0 \
         "no cjpeg, a name with %: magick's output path carries no %"
     check_eq "$(jpgs)" "./My%20doc.jpg " "no cjpeg, a name with %: written as named"
+    # The same for a % in the -o directory.
+    PATH=$nocjpeg
+    p2j '596x842' -w 600 -x 1 -o 'out%d'
+    PATH=$base
+    check_rc 0 "no cjpeg, -o with %: succeeds"
+    check_eq "$(grep -e '-quality' "$MAGICK_LOG" | grep -c %)" 0 \
+        "no cjpeg, -o with %: magick's output path carries no %"
+    check_eq "$(jpgs)" "./out%d/doc.jpg " "no cjpeg, -o with %: written as named"
+    rm -rf -- "$tmp/w/out%d"
     # A magick that succeeds and writes nothing: the error says so.
     mkdir -p "$tmp/mute"
     # shellcheck disable=SC2016  # the expansions are the stand-in's own

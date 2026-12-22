@@ -72,6 +72,19 @@ printf '%%PDF-1.4 at\n' > "$tmp/d/@in.pdf"
     $SH "$top/bin/shrink-pdf" @in.pdf out.pdf 2> /dev/null)
 check_eq "$(sed -n '$p' "$GS_ARGV")" "./@in.pdf" \
     "a relative input starting with @ reaches gs as ./@in.pdf, not an arguments file"
+# gs opens a name starting with % as a device: %pipe%CMD runs CMD, -dSAFER
+# or not.  The real gs would; the stand-in records what it was given.
+printf '%%PDF-1.4 pipe\n' > "$tmp/d/%pipe%touch MARK"
+(cd "$tmp/d" && rm -f -- "$GS_ARGV" &&
+    $SH "$top/bin/shrink-pdf" '%pipe%touch MARK' out.pdf 2> /dev/null)
+check_eq "$(sed -n '$p' "$GS_ARGV")" "./%pipe%touch MARK" \
+    "a relative input starting with % reaches gs as ./%pipe%..., not a device"
+check_eq "$(test -e "$tmp/d/MARK" && echo made || echo none)" none \
+    "an input named %pipe%touch MARK: MARK is never created"
+(cd "$tmp/d" && rm -f -- "$GS_ARGV" &&
+    $SH "$top/bin/shrink-pdf" in.pdf out.pdf 2> /dev/null)
+check_eq "$(sed -n '$p' "$GS_ARGV")" "./in.pdf" \
+    "every relative input reaches gs with ./ before it"
 
 ln -s in.pdf "$tmp/d/link.pdf"
 for target in "$infile" "$tmp/d/link.pdf"; do
