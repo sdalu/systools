@@ -181,7 +181,8 @@ authinfo_token() {
     local file
     for file in "$HOME/.authinfo" "$HOME/.netrc"; do
         [ -r "$file" ] || continue
-        awk -v host="$OVH_AI_AUTHINFO_HOST" '
+        AUTHINFO_HOST=$OVH_AI_AUTHINFO_HOST awk '
+            BEGIN { host = ENVIRON["AUTHINFO_HOST"] }
             /^[[:space:]]*#/ { next }
             {
                 sub(/\\$/, "")

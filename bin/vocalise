@@ -341,7 +341,8 @@ authinfo_token() {
     local file
     for file in "$HOME/.authinfo" "$HOME/.netrc"; do
         [ -r "$file" ] || continue
-        awk -v host="$OVH_AI_AUTHINFO_HOST" '
+        AUTHINFO_HOST=$OVH_AI_AUTHINFO_HOST awk '
+            BEGIN { host = ENVIRON["AUTHINFO_HOST"] }
             /^[[:space:]]*#/ { next }
             {
                 sub(/\\$/, "")
@@ -590,8 +591,8 @@ piper_pick() {
     esac
     # Through the environment: -v would read a backslash in the name as
     # an escape.
-    matches=$(piper_voices "$scope" | w=$want awk '
-        BEGIN { w = ENVIRON["w"] }
+    matches=$(piper_voices "$scope" | VOCALISE_W=$want awk '
+        BEGIN { w = ENVIRON["VOCALISE_W"] }
         {
             path = $0
             key = path
@@ -1104,7 +1105,9 @@ piper_remote_voices() {
               # index() and not grep: a language with a regex character
               # in it selected other languages ("f." matched fa_IR) or
               # leaked a grep error.
-              awk -v p="$(voice_prefix_for "$1")" 'index($0, p) == 1'
+              VOCALISE_P=$(voice_prefix_for "$1") awk '
+                  BEGIN { p = ENVIRON["VOCALISE_P"] }
+                  index($0, p) == 1'
           else
               cat
           fi; } |
@@ -1134,7 +1137,8 @@ name_matches() {
     remote_voices "$1" "$scope" > "$list"
     case $2 in
         *-*-*) grep -xF -- "$2" < "$list" || true ;;
-        *) awk -v w="$2" '
+        *) VOCALISE_W=$2 awk '
+               BEGIN { w = ENVIRON["VOCALISE_W"] }
                {
                    key = $0
                    sub(/^[^-]*-/, "", key)      # drop the <code>- prefix
@@ -1214,13 +1218,17 @@ md5_of() {
 # Only the md5 check needs jq; without it the download still happens and
 # the omission is said out loud rather than passed off as verified.
 verify_file() {
-    local key remote want got
+    local key remote want got index
     key=$1 remote=$2
     have jq || return 0
+    # A failing command substitution would end the tool under set -e
+    # without a word, so each one names the file it was checking.
+    index=$(voices_index) || exit 1
     want=$(jq -r --arg k "$key" --arg p "$remote" \
-              '.[$k].files[$p].md5_digest // empty' < "$(voices_index)")
+              '.[$k].files[$p].md5_digest // empty' < "$index") ||
+        die "$remote: cannot read its md5 from the voice index"
     [ -n "$want" ] || return 0
-    got=$(md5_of "$3")
+    got=$(md5_of "$3") || die "$remote: cannot compute its md5"
     [ -n "$got" ] || return 0
     [ "$want" = "$got" ] ||
         die "$remote failed its md5 check (index $want, downloaded $got)"
@@ -1537,12 +1545,12 @@ announce() {
     fi
     # The words reach awk through the environment: -v would read a
     # backslash in a voice's name as an escape.
-    summary=$(work=$2 detail=$3 coding=$coding awk -v chars="$1" \
+    summary=$(VOCALISE_WORK=$2 VOCALISE_DETAIL=$3 VOCALISE_CODING=$coding awk -v chars="$1" \
                   -v bytes="$bytes" -v rate="$rate" '
         BEGIN {
-            work = ENVIRON["work"]
-            detail = ENVIRON["detail"]
-            coding = ENVIRON["coding"]
+            work = ENVIRON["VOCALISE_WORK"]
+            detail = ENVIRON["VOCALISE_DETAIL"]
+            coding = ENVIRON["VOCALISE_CODING"]
             secs = bytes / 2 / rate
             # Under a minute, m:ss truncates: 0.94 s of audio reads
             # as 0:00, which says "nothing came out" when something

@@ -297,6 +297,36 @@ check_in "$err" "fetching 1 voices into $tmp/dl" \
 check_eq "$(ls "$tmp/dl")" "fr_FR-siwis-medium.onnx
 fr_FR-siwis-medium.onnx.json" "-d everything, jq cannot size it: the voice installed"
 
+# jq failing on the md5 lookup: an error naming the file, exit 1, not a
+# silent end under set -e.
+mkdir -p "$tmp/deadjq"
+printf '#!/bin/sh\nexit 5\n' > "$tmp/deadjq/jq"
+chmod +x "$tmp/deadjq/jq"
+export PATH="$tmp/deadjq:$PATH" PIPER_VOICE_PATH="$tmp/dl"
+rm -f -- "$tmp/dl"/*
+run vocalise -E piper -l fr -d siwis
+export PATH="$saved_path"
+check_rc 1 "-d siwis, jq fails on the md5: exit 1"
+check_in "$err" "fr_FR-siwis-medium.onnx: cannot read its md5" \
+    "-d siwis, jq fails on the md5: the error names the file"
+
+# A backslash in a -d name is a backslash: the pattern matches literally.
+# shellcheck disable=SC2089,SC2090  # the quotes are the JSON index's
+CURL_BODY='{"fr_FR-a\tb-medium": {"key": "fr_FR-a\tb-medium"}}'
+# shellcheck disable=SC2090
+export CURL_BODY PIPER_VOICE_PATH="$tmp/dl"
+rm -f -- "$tmp/dl"/*
+export PATH="$tmp/badjq:$PATH"
+run vocalise -E piper -l fr -d 'a\tb'
+export PATH="$saved_path"
+check_rc 0 "-d a name with a backslash: succeeds"
+check_in "$err" 'fetching fr_FR-a\tb-medium' \
+    "-d a name with a backslash: that voice fetched"
+# shellcheck disable=SC2089,SC2090  # the quotes are the JSON index's
+CURL_BODY='{"fr_FR-siwis-medium": {"key": "fr_FR-siwis-medium"}}'
+# shellcheck disable=SC2090
+export CURL_BODY
+
 # The index cannot be downloaded: that one error, and nothing after it.
 export CURL_CODE=500
 run vocalise -D
