@@ -71,26 +71,38 @@ wireless_interfaces() {
     esac
 }
 
-# decode_bytes TEXT — TEXT with each \xNN escape replaced by its byte;
-# fails on a malformed escape, or one for a NUL a shell string cannot
-# hold.  The escapes become printf %b's \0ooo octal ones, all three
-# digits written so that a digit after one is not read into it.
+# decode_bytes TEXT [wpa] — TEXT with each \xNN escape replaced by its
+# byte, and with wpa also wpa_supplicant's \" \\ \e \n \r \t; fails on a
+# malformed escape, or one for a NUL a shell string cannot hold.  The
+# escapes become printf %b's \0ooo octal ones, all three digits written
+# so that a digit after one is not read into it.
 decode_bytes() {
     local format
-    format=$(printf '%s\n' "$1" | LC_ALL=C awk '{
+    format=$(printf '%s\n' "$1" | WHERE_ESCAPES=${2-} LC_ALL=C awk '{
         digits = "0123456789abcdef"
+        if (ENVIRON["WHERE_ESCAPES"] == "wpa") {
+            named["\""] = 34; named["\\"] = 92; named["e"] = 27
+            named["n"] = 10; named["r"] = 13; named["t"] = 9
+        }
         out = ""
         s = $0
         while ((i = index(s, "\\")) > 0) {
-            hex = tolower(substr(s, i + 1, 3))
-            if (hex !~ /^x[0-9a-f][0-9a-f]$/)
-                exit 1
-            n = index(digits, substr(hex, 2, 1)) * 16 - 17 \
-                + index(digits, substr(hex, 3, 1))
+            c = substr(s, i + 1, 1)
+            if (c in named) {
+                n = named[c]
+                len = 2
+            } else {
+                hex = tolower(substr(s, i + 1, 3))
+                if (hex !~ /^x[0-9a-f][0-9a-f]$/)
+                    exit 1
+                n = index(digits, substr(hex, 2, 1)) * 16 - 17 \
+                    + index(digits, substr(hex, 3, 1))
+                len = 4
+            }
             if (n == 0)
                 exit 1
             out = out substr(s, 1, i - 1) sprintf("\\0%03o", n)
-            s = substr(s, i + 4)
+            s = substr(s, i + len)
         }
         print out s
     }') || return 1
@@ -149,6 +161,8 @@ associated_ssid() {
             printf '%s\n' "$config" | grep -qx 'wpa_state=COMPLETED' ||
                 return 1
             ssid=$(printf '%s\n' "$config" | sed -n 's/^ssid=//p')
+            # wpa_cli escapes a backslash too, so every one starts an escape.
+            ssid=$(decode_bytes "$ssid" wpa) || return 1
         else
             log "neither iw nor wpa_cli to ask $dev"
             return 1

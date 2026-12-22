@@ -234,6 +234,25 @@ else
     wai
     check_eq "$out" home "Linux, no iw: wpa_cli, completed"
     check_eq "$(cat "$WPA_LOG")" "-i wlp2s0 status" "Linux, no iw: wpa_cli asked"
+    # wpa_cli escapes a byte outside printable ASCII as \xNN, and a quote,
+    # a backslash, ESC, newline, return and tab with a backslash.
+    printf '%s\n' 'bssid=02:00:00:00:00:03' 'ssid=Caf\xc3\xa9 Wi Fi' \
+        'wpa_state=COMPLETED' > "$WPA_DIR/wlp2s0"
+    wai
+    check_eq "$out" cafe "Linux, no iw: wpa_cli, an escaped UTF-8 SSID matches"
+    printf '%s\n' 'quoted say "hi" a\b' >> "$conf"
+    printf '%s\n' 'bssid=02:00:00:00:00:03' 'ssid=say \"hi\" a\\b' \
+        'wpa_state=COMPLETED' > "$WPA_DIR/wlp2s0"
+    wai
+    check_eq "$out" quoted "Linux, no iw: wpa_cli, an escaped quote and backslash match"
+    printf 'tab Net\t5G\n' >> "$conf"
+    printf '%s\n' 'bssid=02:00:00:00:00:03' 'ssid=Net\t5G' \
+        'wpa_state=COMPLETED' > "$WPA_DIR/wlp2s0"
+    wai
+    check_eq "$out" tab "Linux, no iw: wpa_cli, an escaped tab matches"
+    sed '/^quoted /d; /^tab /d' "$conf" > "$conf.new" && mv -- "$conf.new" "$conf"
+    printf '%s\n' 'bssid=02:00:00:00:00:03' 'ssid=rezo_zero' \
+        'wpa_state=COMPLETED' > "$WPA_DIR/wlp2s0"
     sed 's/COMPLETED/SCANNING/' "$WPA_DIR/wlp2s0" > "$WPA_DIR/x" &&
         mv -- "$WPA_DIR/x" "$WPA_DIR/wlp2s0"
     wai
