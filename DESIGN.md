@@ -263,8 +263,11 @@ The external output is the first other connected one that lists a mode,
 not merely the first connected: a port that says connected but has no
 EDID has nothing to drive, and choosing it would leave the real screen
 dark. Positions are worked out and given explicitly rather than with
-`--below` and the like, so the result does not depend on the mode an
-output was left in.
+`--below` and the like, and every output set on gets `--scale 1x1`, so
+the result depends neither on the mode nor on the scaling an output was
+left in, and `screen-mirror -k` is undone. An output that is on keeps
+its rotation and is placed by the area it then covers; one that is off
+comes on unturned; `-m` names the mode, not the turned area.
 
 An output left over from an undock is found by its geometry anywhere on
 its line, not in the third field: xrandr writes `primary` before the

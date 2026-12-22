@@ -19,9 +19,12 @@
 # DP-3-1) needs no editing. Any other connected output is turned off, as
 # is an output still driving a mode after it was disconnected (an
 # undock), so the result never overlaps what was there before. Positions
-# are explicit, not --below and the like, so the layout does not depend
-# on the mode an output was left in. Outputs are aligned on their top or
-# left edge.
+# are explicit, not --below and the like, and every output set on is
+# unscaled, so the layout depends neither on the mode nor on the scaling
+# an output was left in (screen-mirror -k is undone). An output that is
+# on keeps its rotation and is placed by the area it then covers; one
+# that is off comes on unturned; -m names the mode, not the turned area.
+# Outputs are aligned on their top or left edge.
 #
 # The outputs are probed again first, and given a second to settle, since
 # a dock that has just woken up answers late; the layout is then applied
@@ -141,6 +144,32 @@ geometry() {
     ' "$probe"
 }
 
+# Whether an output is turned a quarter: left or right between the area
+# it covers and the "(" of the rotations it could take.
+is_turned() {
+    awk -v want="$1" '
+        $1 == want {
+            for (i = 2; i <= NF && $i !~ /^\(/; i++)
+                if (area && ($i == "left" || $i == "right")) {
+                    turned = 1
+                    exit
+                } else if ($i ~ /^[0-9]+x[0-9]+\+[0-9]+\+[0-9]+$/)
+                    area = 1
+        }
+        END { exit !turned }
+    ' "$probe"
+}
+
+# The area WxH an output covers at a mode: the mode, on end when the
+# output is turned a quarter.
+area_of() {
+    if is_turned "$1"; then
+        printf '%s\n' "${2#*x}x${2%x*}"
+    else
+        printf '%s\n' "$2"
+    fi
+}
+
 # Is every "output geometry" pair of $1 (one per line, "off" for an output
 # that must be off) what the probe shows?
 applied() {
@@ -159,7 +188,7 @@ EXPECT
 
 main() {
     local internal='' external='' mode='' place=below placed=0 single=0
-    local all out imode ix=0 iy=0 ex=0 ey=0 expect try
+    local all out imode ix=0 iy=0 ex=0 ey=0 earea='' iarea='' expect try
 
     while getopts nvi:o:m:p:sh opt; do
         case $opt in
@@ -260,26 +289,32 @@ main() {
         imode=
     fi
 
+    # Every output set on is unscaled, so the layout does not depend on
+    # a scaling it was left in; its rotation is kept, so it is placed by
+    # the area it covers at its mode, on end when it is turned a quarter.
+    [ -z "$external" ] || earea=$(area_of "$external" "$mode")
+    [ -z "$imode" ] || iarea=$(area_of "$internal" "$imode")
     if [ -n "$external" ] && [ -n "$imode" ]; then
         case $place in
-            below) iy=${mode#*x} ;;
-            above) ey=${imode#*x} ;;
-            left)  ex=${imode%x*} ;;
-            right) ix=${mode%x*} ;;
+            below) iy=${earea#*x} ;;
+            above) ey=${iarea#*x} ;;
+            left)  ex=${iarea%x*} ;;
+            right) ix=${earea%x*} ;;
         esac
     fi
     if [ -n "$external" ]; then
         set -- "$@" --output "$external" --mode "$mode" --pos "${ex}x${ey}" \
-            --primary
-        expect="$external $mode+$ex+$ey"
-        log "external: $external at $mode+$ex+$ey, primary"
+            --scale 1x1 --primary
+        expect="$external $earea+$ex+$ey"
+        log "external: $external at $mode ($earea)+$ex+$ey, primary"
     fi
     if [ -n "$imode" ]; then
-        set -- "$@" --output "$internal" --mode "$imode" --pos "${ix}x${iy}"
+        set -- "$@" --output "$internal" --mode "$imode" --pos "${ix}x${iy}" \
+            --scale 1x1
         [ -n "$external" ] || set -- "$@" --primary
         expect="$expect
-$internal $imode+$ix+$iy"
-        log "internal: $internal at $imode+$ix+$iy"
+$internal $iarea+$ix+$iy"
+        log "internal: $internal at $imode ($iarea)+$ix+$iy"
     elif [ -n "$internal" ]; then
         set -- "$@" --output "$internal" --off
         expect="$expect

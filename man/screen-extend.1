@@ -1,4 +1,4 @@
-.Dd October 19, 2026
+.Dd December 22, 2026
 .Dt SCREEN-EXTEND 1
 .Os
 .Sh NAME
@@ -48,8 +48,18 @@ a mode after it was disconnected, which an undock leaves behind, so the
 result never overlaps what was there before.
 Positions are worked out and given explicitly, rather than with
 .Ql --below
-and the like, so the layout does not depend on the mode an output was
-left in; outputs are aligned on their top or left edge.
+and the like, and every output set on is given
+.Ql --scale 1x1 ,
+so the layout depends neither on the mode nor on the scaling an output
+was left in, and
+.Xr screen-mirror 1
+.Fl k
+is undone.
+An output that is on keeps its rotation and is placed by the area it
+then covers; one that is off comes on unturned;
+.Fl m
+names the mode, not the turned area.
+Outputs are aligned on their top or left edge.
 .Pp
 .Nm
 runs at the moment a dock is plugged in or wakes up, when its outputs
