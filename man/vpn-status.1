@@ -1,4 +1,4 @@
-.Dd October 18, 2026
+.Dd December 22, 2026
 .Dt VPN-STATUS 1
 .Os
 .Sh NAME
@@ -45,7 +45,10 @@ for a tun or tap interface,
 .Xr openconnect 8 Ns 's
 .Fl -authgroup
 on the command line of the process holding it,
-else that process's first argument that is not an option (the server),
+else the server on that command line: the first argument that is
+neither an option, nor the word after an option written without
+.Ql = ,
+nor a number; else the last such argument that is not an option;
 else its name;
 .It
 for a WireGuard interface, the endpoint address of the first peer that
@@ -167,3 +170,11 @@ On Linux two things need root:
 answers only root, so a dead WireGuard tunnel is not marked, and the
 owner of a tun device run by root cannot be seen, so the tunnel is
 labelled by its name.
+.Pp
+Which options take a value is not known, so the server can be missed:
+.Ql openconnect -b vpn.example.com -u jdoe
+is labelled
+.Ql jdoe ,
+since both candidates follow an option written without
+.Ql = .
+Describe the interface to name it instead, as above.

@@ -134,10 +134,27 @@ check_eq "$out" "mullvad/1 INSA" "--authgroup as two words, wherever it is"
 printf '/usr/local/sbin/openvpn --config /etc/* --daemon\n' > "$PS_DIR/94488"
 run vpn-status
 check_eq "$out" "mullvad/1 /etc/*" \
-    "no --authgroup: the first non-option argument, never glob-expanded"
+    "no --authgroup, only an option's value: that value, never glob-expanded"
 printf '/usr/local/sbin/openvpn --daemon\n' > "$PS_DIR/94488"
 run vpn-status
 check_eq "$out" "mullvad/1 openvpn" "no argument: the process's name"
+# The server is no option's value and no port number; failing that,
+# the last argument that is not an option.
+for args in '-u jdoe --protocol=anyconnect vpn.example.com' \
+    'vpn.example.com -u jdoe' '--protocol gp -u jdoe vpn.example.com' \
+    '-u jdoe -b vpn.example.com'; do
+    printf 'openconnect %s\n' "$args" > "$PS_DIR/94488"
+    run vpn-status
+    check_eq "$out" "mullvad/1 vpn.example.com" \
+        "the server, not an option's value: openconnect $args"
+done
+printf 'openconnect -b vpn.example.com -u jdoe\n' > "$PS_DIR/94488"
+run vpn-status
+check_eq "$out" "mullvad/1 jdoe" \
+    "a server after an option without a value: not told from that value"
+printf 'openvpn --remote host 1194\n' > "$PS_DIR/94488"
+run vpn-status
+check_eq "$out" "mullvad/1 host" "a port number is not the server"
 rm -f -- "$PS_DIR/94488"
 run vpn-status
 check_eq "$out" "mullvad/1 tun0" "the process is gone: the interface name"

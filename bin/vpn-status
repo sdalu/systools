@@ -14,8 +14,10 @@
 # Its label is, in order:
 #   - the first word of its description: ifconfig_IF_descr in rc.conf on
 #     FreeBSD, the interface alias on Linux (ip link set IF alias ...);
-#   - for a tun or tap, the owning process's --authgroup, else its first
-#     non-option argument (the server), else its name;
+#   - for a tun or tap, the owning process's --authgroup, else the server
+#     on its command line (the first argument neither an option, nor the
+#     word after an option without "=", nor a number; else the last one
+#     not an option), else its name;
 #   - for WireGuard, the endpoint address of the first peer that has one;
 #   - the interface name.
 # A tunnel outside the default FIB (FreeBSD) or in a VRF (Linux) gets
@@ -68,10 +70,13 @@ dead() {
     fi
 }
 
-# The process's --authgroup, else its first non-option argument, else
-# its name.
+# The process's --authgroup, else the server on its command line, else
+# its name.  Which options take a value is not known, so the server is
+# the first argument that is neither an option, nor the word after an
+# option written without "=", nor a number (a port is never a server);
+# else the last argument that is neither an option nor a number.
 process_label() {
-    local args comm server
+    local args comm first last bare
     args=$(ps -p "$1" -o args= 2> /dev/null) || return 0
     set -f
     # shellcheck disable=SC2086  # the command line, split into words
@@ -80,17 +85,26 @@ process_label() {
     [ "$#" -gt 0 ] || return 0
     comm=${1##*/}
     shift
-    server=
+    first='' last='' bare=0
     while [ "$#" -gt 0 ]; do
         case $1 in
         --authgroup=*) printf '%s\n' "${1#*=}"; return 0 ;;
         --authgroup) [ -z "${2-}" ] || { printf '%s\n' "$2"; return 0; } ;;
-        -*) ;;
-        *) [ -n "$server" ] || server=$1 ;;
+        -*=*) bare=0 ;;
+        -*) bare=1 ;;
+        *)
+            case $1 in
+            *[!0-9]*)
+                [ -n "$first" ] || [ "$bare" -eq 1 ] || first=$1
+                last=$1
+                ;;
+            esac
+            bare=0
+            ;;
         esac
         shift
     done
-    printf '%s\n' "${server:-$comm}"
+    printf '%s\n' "${first:-${last:-$comm}}"
 }
 
 # The first peer's endpoint address, without the port; a peer that has

@@ -160,6 +160,9 @@ line per check.
 - `vpn-status` on Linux needs root for two things: `wg` answers only
   root, so a dead WireGuard tunnel is not marked, and the owner of a tun
   device run by root is not visible, so it is labelled by its name.
+- `vpn-status` does not know which options take a value, so a server
+  after a bare flag can be missed: `openconnect -b vpn.example.com -u
+  jdoe` is labelled `jdoe`. Describe the interface to name it instead.
 - `vocalise`'s Linux audio outputs, pulse and alsa, are new and have
   not been tried on real hardware.
 - `transcribe -f srt` and `-f vtt` are refused by the API today, with
