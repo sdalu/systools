@@ -134,6 +134,35 @@ check_eq "$(count_png "$pics")" "$before" "a selection cancelled: no file left"
 check_eq "$(log "$XCLIP_LOG")" "" "a selection cancelled: nothing copied"
 check_eq "$(log "$NOTIFY_LOG")" "" "a selection cancelled: nothing announced"
 
+# Killed during the capture: a maim that writes nothing and takes a
+# second, stood in for here alone, and TERM sent once it has started.
+mkdir -p "$tmp/slowmaim"
+cat > "$tmp/slowmaim/maim" <<'EOF'
+#!/bin/sh
+: > "$MAIM_STARTED"
+sleep 1
+EOF
+chmod 755 "$tmp/slowmaim/maim"
+export MAIM_STARTED="$tmp/maim.started"
+rm -f -- "$MAIM_STARTED"
+before=$(count_png "$pics")
+PATH=$tmp/slowmaim:$fakes:$ORIG_PATH
+# shellcheck disable=SC2086  # SH may carry options: SH='bash --posix'
+$SH "$top/bin/do-screenshot" -d "$pics" area > /dev/null 2>&1 &
+pid=$!
+PATH=$fakes:$ORIG_PATH
+tries=0
+while [ ! -e "$MAIM_STARTED" ] && [ "$tries" -lt 100 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+done
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+unset MAIM_STARTED
+check_rc 1 "killed during the capture: exit 1"
+check_eq "$(count_png "$pics")" "$before" "killed during the capture: no file left"
+
 export XDOTOOL_WINDOW=fail
 ds_ -d "$pics" window
 unset XDOTOOL_WINDOW

@@ -1,4 +1,4 @@
-.Dd October 20, 2026
+.Dd December 22, 2026
 .Dt DO-SCREENSHOT 1
 .Os
 .Sh NAME
@@ -59,8 +59,9 @@ A name already taken gets a
 \&... suffix; the name is claimed by creating the file, so two shots in
 the same second cannot pick the same one.
 Its path is printed on stdout.
-A capture that fails, such as an area selection cancelled, removes the
-file, so a failure never leaves an empty PNG behind.
+A capture that fails, such as an area selection cancelled, or that a
+signal interrupts, removes the file, so a failure never leaves an
+empty PNG behind.
 .Pp
 Only
 .Xr maim 1

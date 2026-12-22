@@ -203,10 +203,13 @@ until (set -C; : > "$file") 2> /dev/null; do
     n=$((n + 1))
     file=$base-$n.png
 done
-if ! maim -u -f png "$@" "$file"; then
-    rm -f -- "$file"
-    die "maim took no screenshot"
-fi
+# The file is ours from here: until maim has filled it, an exit, a
+# failure or a signal alike, removes it rather than leave an empty PNG.
+shot=
+trap '[ -n "$shot" ] || rm -f -- "$file"' EXIT
+trap 'exit 1' HUP INT TERM
+maim -u -f png "$@" "$file" || die "maim took no screenshot"
+shot=$file
 
 if ! have xclip; then
     printf '%s: no xclip, so not copied to the clipboard\n' "$prog" >&2

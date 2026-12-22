@@ -331,8 +331,9 @@ outright, and the menu is plain `rofi -dmenu`, asked only when no mode
 is given. Only `maim` is required: the clipboard and the notification
 are what follow a screenshot, not the screenshot itself, so without
 `xclip` or `notify-send` it says what it skipped and still succeeds. A
-capture that fails -- an area selection cancelled -- removes the file
-maim may have left, so a failure never leaves an empty PNG behind.
+capture that fails -- an area selection cancelled -- or that a signal
+interrupts removes the file maim may have left, so a failure never
+leaves an empty PNG behind.
 
 The look that wrapper gave the menu came back as two options rather
 than as the wrapper: `-t` hands rofi a theme, and `-i` four icons put
