@@ -1,0 +1,88 @@
+.Dd December 22, 2026
+.Dt WIREGUARD-PEERS 1
+.Os
+.Sh NAME
+.Nm wireguard-peers
+.Nd print each WireGuard peer's last handshake and traffic as InfluxDB line protocol
+.Sh SYNOPSIS
+.Nm
+.Op Ar device ...
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+prints one line of InfluxDB line protocol for each peer of each
+.Ar device ,
+by default every WireGuard interface
+.Ic wg show interfaces
+lists, for telegraf's exec input.
+The measurement and its fields are those of telegraf's own wireguard
+input, which cannot read the kernel tunnels of
+.Fx ,
+so a dashboard reads both alike:
+.Bd -literal -offset indent
+wireguard_peer,device=DEV,public_key=KEY last_handshake_time_ns=Ni,rx_bytes=Ni,tx_bytes=Ni
+.Ed
+.Pp
+The handshake is in nanoseconds since the epoch, 0 for a peer that has
+never handshaken; the byte counts are those of
+.Ic wg show Ar device Ic transfer .
+In a tag value, the device and the key, a comma, an equals sign and a
+space are escaped with a backslash, as line protocol wants: a base64 key
+ends in
+.Ql = .
+.Pp
+Only
+.Ic wg show Ar device Ic latest-handshakes
+and
+.Ic wg show Ar device Ic transfer
+are asked: they print the peers' public keys, never a private key.
+.Pp
+A device that
+.Xr wg 8
+cannot read prints no line, and
+.Nm
+says so on standard error and exits 1, after printing the lines of the
+devices it could read: a zero would be recorded as a real value, where
+an error is recorded as an error.
+.Pp
+.Pa /usr/bin
+and
+.Pa /usr/local/bin
+are appended to
+.Ev PATH ,
+so that
+.Xr wg 8
+is found under the minimal
+.Ev PATH
+a daemon is given.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl h
+Print the usage and exit.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+Every device was read.
+.It 1
+A device, or the list of interfaces, could not be read.
+.It 2
+A usage error.
+.El
+.Sh EXAMPLES
+Two tunnels, from telegraf's configuration:
+.Bd -literal -offset indent
+[[inputs.exec]]
+  commands = [ [ "/opt/systools/bin/wireguard-peers",
+                 "vpn-localnet", "vpn-uk" ] ]
+  data_format = "influx"
+.Ed
+.Sh SEE ALSO
+.Xr postfix-queue 1 ,
+.Xr wg 8
+.Sh CAVEATS
+On Linux,
+.Xr wg 8
+answers only root, or a user given
+.Dv CAP_NET_ADMIN .

@@ -1,0 +1,16 @@
+#!/bin/sh
+# jq: knows the one filter postfix-queue asks for, "-r .queue_name", and
+# prints the queue_name of each object on stdin, one per line; any other
+# arguments are refused, so a changed filter fails here rather than
+# being answered wrongly.  With $JQ_EXIT set it fails as jq does on input
+# that is not JSON.
+if [ "$*" != '-r .queue_name' ]; then
+    printf 'jq: fake: unsupported arguments: %s\n' "$*" >&2
+    exit 64
+fi
+if [ -n "${JQ_EXIT-}" ]; then
+    cat > /dev/null
+    printf 'jq: error (at <stdin>:1): Cannot index string with "queue_name"\n' >&2
+    exit "$JQ_EXIT"
+fi
+sed -n 's/.*"queue_name": *"\([^"]*\)".*/\1/p'

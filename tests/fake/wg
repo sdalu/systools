@@ -1,25 +1,35 @@
 #!/bin/sh
-# wg: answers "show IF endpoints" with the file $WG_DIR/IF.endpoints,
-# "show IF persistent-keepalive" with $WG_DIR/IF.persistent-keepalive, and
-# "show IF latest-handshakes" with $WG_DIR/IF.latest-handshakes, whose
-# lines "key age" -- seconds ago, or "never" -- become timestamps.  With
+# wg: answers "show interfaces" with the file $WG_DIR/interfaces, "show IF
+# endpoints" with $WG_DIR/IF.endpoints, "show IF persistent-keepalive"
+# with $WG_DIR/IF.persistent-keepalive, "show IF transfer" with
+# $WG_DIR/IF.transfer, and "show IF latest-handshakes" with
+# $WG_DIR/IF.latest-handshakes, whose lines "key age" -- seconds ago,
+# "never", or "@T" for the timestamp T itself -- become timestamps.  A
+# missing file fails as wg does for an interface that is not there.  With
 # $WG_EXIT set it fails as wg does without privilege.
 if [ -n "${WG_EXIT-}" ]; then
     printf 'Unable to access interface: Operation not permitted\n' >&2
     exit "$WG_EXIT"
 fi
 [ "${1-}" = show ] || exit 1
-f=$WG_DIR/$2.$3
-[ -r "$f" ] || exit 1
-case $3 in
+if [ "${2-}" = interfaces ]; then
+    f=$WG_DIR/interfaces
+else
+    f=$WG_DIR/$2.$3
+fi
+if [ ! -r "$f" ]; then
+    printf 'Unable to access interface: No such device\n' >&2
+    exit 1
+fi
+case ${3-} in
 latest-handshakes)
     now=$(date +%s)
     while read -r key age; do
-        if [ "$age" = never ]; then
-            printf '%s\t0\n' "$key"
-        else
-            printf '%s\t%s\n' "$key" $((now - age))
-        fi
+        case $age in
+        never) printf '%s\t0\n' "$key" ;;
+        @*) printf '%s\t%s\n' "$key" "${age#@}" ;;
+        *) printf '%s\t%s\n' "$key" $((now - age)) ;;
+        esac
     done < "$f"
     ;;
 *)

@@ -1,0 +1,16 @@
+#!/bin/sh
+# postqueue: answers "-j" with the file $POSTQUEUE_JSON, one JSON object
+# per queued message as postqueue(1) prints them, nothing when it is
+# unset.  With $POSTQUEUE_EXIT set it fails as postqueue does when it
+# cannot reach the queue, after printing $POSTQUEUE_PARTIAL (a file) when
+# set: a listing cut short.
+if [ "$*" != -j ]; then
+    printf 'postqueue: fake: unsupported arguments: %s\n' "$*" >&2
+    exit 64
+fi
+if [ -n "${POSTQUEUE_EXIT-}" ]; then
+    [ -z "${POSTQUEUE_PARTIAL-}" ] || cat -- "$POSTQUEUE_PARTIAL"
+    printf 'postqueue: fatal: Queue report unavailable - mail system is down\n' >&2
+    exit "$POSTQUEUE_EXIT"
+fi
+[ -z "${POSTQUEUE_JSON-}" ] || cat -- "$POSTQUEUE_JSON"

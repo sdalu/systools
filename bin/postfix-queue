@@ -1,0 +1,61 @@
+#!/bin/sh
+# postfix-queue — the number of messages in each Postfix queue, as
+# InfluxDB line protocol for telegraf's exec input
+# usage: postfix-queue
+#
+# One line per queue, maildrop, incoming, active, deferred and hold, a
+# zero for an empty one, so a graph shows the return to empty rather than
+# a gap:
+#   postfix_queue,queue=deferred length=3i
+# The queue is listed by `postqueue -j`, which any user may run, and its
+# JSON read by jq.  When either fails nothing is printed and the exit
+# status is 1, with its message on stderr: zeros would be recorded as an
+# empty queue, an error is recorded as an error.
+# Exit status: 0 counted, 1 the queue could not be read, 2 usage error.
+set -eu
+
+prog=${0##*/}
+
+# postqueue(1) is in /usr/sbin (Linux) or /usr/local/sbin (the FreeBSD
+# package), jq in /usr/bin or /usr/local/bin; a daemon's minimal PATH,
+# and an unprivileged Linux user's, may leave them out.
+PATH=$PATH:/usr/sbin:/usr/local/sbin:/usr/bin:/usr/local/bin
+
+usage() {
+    printf 'usage: %s\n' "$prog"
+}
+
+while getopts h opt; do
+    case $opt in
+    h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+if [ "$#" -gt 0 ]; then
+    usage >&2
+    exit 2
+fi
+
+die() {
+    printf '%s: %s\n' "$prog" "$*" >&2
+    exit 1
+}
+
+# Each step is checked on its own: in a pipeline the shell sees only the
+# last command's status, and a failing postqueue would read as empty.
+listing=$(postqueue -j) || die 'cannot list the queue (postqueue -j)'
+names=
+if [ -n "$listing" ]; then
+    names=$(printf '%s\n' "$listing" | jq -r '.queue_name') ||
+        die 'cannot read the queue listing (jq)'
+fi
+
+printf '%s\n' "$names" | awk '
+    { n[$0]++ }
+    END {
+        split("maildrop incoming active deferred hold", queues, " ")
+        for (i = 1; i <= 5; i++)
+            printf "postfix_queue,queue=%s length=%di\n", queues[i], \
+                n[queues[i]] + 0
+    }'

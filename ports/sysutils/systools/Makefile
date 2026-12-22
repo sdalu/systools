@@ -45,6 +45,7 @@ PLIST_FILES=	bin/claude-session \
 		bin/mullvad-relays \
 		bin/openwrt-acl \
 		bin/pdf2jpg \
+		bin/postfix-queue \
 		bin/pushover \
 		bin/qr \
 		bin/screen-extend \
@@ -57,6 +58,7 @@ PLIST_FILES=	bin/claude-session \
 		bin/vorbis-edit \
 		bin/vpn-status \
 		bin/where-am-i \
+		bin/wireguard-peers \
 		bin/with-gnu-make \
 		bin/zfs-prune-snapshots \
 		bin/zfs-snapshot \
@@ -69,6 +71,7 @@ PLIST_FILES=	bin/claude-session \
 		share/man/man1/mullvad-relays.1.gz \
 		share/man/man1/openwrt-acl.1.gz \
 		share/man/man1/pdf2jpg.1.gz \
+		share/man/man1/postfix-queue.1.gz \
 		share/man/man1/pushover.1.gz \
 		share/man/man1/qr.1.gz \
 		share/man/man1/screen-extend.1.gz \
@@ -81,6 +84,7 @@ PLIST_FILES=	bin/claude-session \
 		share/man/man1/vorbis-edit.1.gz \
 		share/man/man1/vpn-status.1.gz \
 		share/man/man1/where-am-i.1.gz \
+		share/man/man1/wireguard-peers.1.gz \
 		share/man/man1/with-gnu-make.1.gz \
 		share/man/man1/zfs-prune-snapshots.1.gz \
 		share/man/man1/zfs-snapshot.1.gz

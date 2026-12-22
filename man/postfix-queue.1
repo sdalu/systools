@@ -1,0 +1,77 @@
+.Dd December 22, 2026
+.Dt POSTFIX-QUEUE 1
+.Os
+.Sh NAME
+.Nm postfix-queue
+.Nd print the length of each Postfix queue as InfluxDB line protocol
+.Sh SYNOPSIS
+.Nm
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+prints one line of InfluxDB line protocol for each Postfix queue,
+.Ql maildrop ,
+.Ql incoming ,
+.Ql active ,
+.Ql deferred
+and
+.Ql hold ,
+in that order, for telegraf's exec input:
+.Bd -literal -offset indent
+postfix_queue,queue=deferred length=3i
+.Ed
+.Pp
+An empty queue prints a zero, so a graph shows the return to empty
+rather than a gap.
+The messages are listed by
+.Ic postqueue -j ,
+which any user may run, and its JSON is read by
+.Xr jq 1 .
+.Pp
+When either fails, nothing is printed:
+.Nm
+says so on standard error, after the failing command's own message, and
+exits 1.
+Zeros would be recorded as an empty queue, where an error is recorded as
+an error.
+.Pp
+.Pa /usr/sbin ,
+.Pa /usr/local/sbin ,
+.Pa /usr/bin
+and
+.Pa /usr/local/bin
+are appended to
+.Ev PATH ,
+so that
+.Xr postqueue 1
+and
+.Xr jq 1
+are found under the minimal
+.Ev PATH
+a daemon is given.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl h
+Print the usage and exit.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds -compact
+.It 0
+The queues were counted.
+.It 1
+The queue could not be listed, or its listing not read.
+.It 2
+A usage error.
+.El
+.Sh EXAMPLES
+From telegraf's configuration:
+.Bd -literal -offset indent
+[[inputs.exec]]
+  commands = [ [ "/opt/systools/bin/postfix-queue" ] ]
+  data_format = "influx"
+.Ed
+.Sh SEE ALSO
+.Xr jq 1 ,
+.Xr postqueue 1 ,
+.Xr wireguard-peers 1

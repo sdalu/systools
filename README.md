@@ -22,6 +22,7 @@ there is nothing to build.
 | `mullvad-relays` | list Mullvad's VPN relays, selected by country, city, type, provider, ownership, DAITA or speed, as a table, every field, chosen fields for scripts, or a count per place; `-R` draws one at random, `-w` prints its WireGuard `[Peer]` section | `curl`, or FreeBSD's `fetch`, once a day |
 | `openwrt-acl` | manage the MAC accept-list of an OpenWrt SSID over ssh | `ssh` to the router; `uci`, `ubus`, `jsonfilter` and `iw` on it |
 | `pdf2jpg` | turn PDF pages into JPEGs at a pixel size, optionally under a byte cap per page, each stage done by the tool best at it | `pdftoppm`; `magick` to downsample; `cjpeg` (mozjpeg best) or `magick` to encode; `gs` for `-e gs` |
+| `postfix-queue` | print the number of messages in each Postfix queue as InfluxDB line protocol, for telegraf; a queue that cannot be read prints nothing and fails, never a zero | `postqueue`; `jq` |
 | `pushover` | send a [Pushover](https://pushover.net/api) notification, tokens read from `~/.pushover` | `curl` |
 | `qr` | encode text as a QR code, drawn in the terminal or written as SVG, PNG, EPS or XPM | `qrencode` (4.1 or later, for its SVG options) |
 | `screen-extend` | lay an external X11 output out as the primary, the internal panel below, above, beside it or off; the panel alone when undocked, or with `-s` | `xrandr` |
@@ -34,6 +35,7 @@ there is nothing to build.
 | `vorbis-edit` | edit the comments of an Ogg Vorbis file in `$VISUAL`, written back only when changed | `vorbiscomment` (vorbis-tools) |
 | `vpn-status` | list the VPN tunnels that are up, one word each, marking a WireGuard tunnel that no longer answers; `-p` for polybar | `ifconfig` (FreeBSD) or sysfs (Linux), `wg` for WireGuard |
 | `where-am-i` | name the place this machine is at -- home, work, whatever the configuration says -- from the SSID of the Wi-Fi it is associated with, else the default gateway's MAC or the interface in use; `unknown` otherwise | `ifconfig`, `route`, `arp` (FreeBSD); `iw`, else `wpa_cli`, and `ip` (Linux) |
+| `wireguard-peers` | print each WireGuard peer's last handshake and traffic as InfluxDB line protocol, under the names of telegraf's wireguard input; a device that cannot be read prints nothing and fails | `wg` |
 | `with-gnu-make` | run a command with GNU make exposed as `make`, and `cc` as `gcc` where there is none | `gmake` |
 | `zfs-prune-snapshots` | destroy all but the newest N snapshots of datasets | `zfs` |
 | `zfs-snapshot` | take today's dated snapshot of a dataset and expire old ones; meant to run once a day | `zfs` |
@@ -96,6 +98,7 @@ tests` runs every tool against stand-ins in `tests/fake/` for `zfs`,
 `maim`, `xdotool`, `xclip`, `notify-send`, `rofi`, `vorbiscomment`,
 `iw`, `wpa_cli`, OpenWrt's `uci`, `ubus`, `jsonfilter` and `wifi`, `claude`, `tmux`, `term-title`,
 `scp`, `su`, `id`,
+`postqueue`, `jq`,
 `uname` and the priority tools, an editor (`edit-tags`), a sysfs tree
 for Linux, and a CalDAV and CardDAV server on 127.0.0.1 for `caldav` and
 `carddav` (`tests/dav-server.rb`), so it touches no pool, no network, no
@@ -177,3 +180,8 @@ line per check.
   `etcupdate`, the loaders, the boot environment, `efibootmgr` and the
   checkpoint -- changes the system it runs on, and has been checked by
   hand against stand-ins outside the suite, not by `make tests`.
+- `wireguard-peers` on Linux needs root, or `CAP_NET_ADMIN`: `wg`
+  answers no one else.
+- The suite checks `postfix-queue` against a listing written in the form `postqueue(1)` documents for `-j`, not one
+  recorded from a real queue, and its `jq` stand-in knows only the one
+  filter the tool asks for.

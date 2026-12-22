@@ -1,0 +1,82 @@
+#!/bin/sh
+# wireguard-peers — each WireGuard peer's last handshake and traffic, as
+# InfluxDB line protocol for telegraf's exec input
+# usage: wireguard-peers [device ...]
+#
+# One line per peer of each device (default: every WireGuard interface),
+# under the names of telegraf's own wireguard input, which cannot read
+# FreeBSD's kernel tunnels:
+#   wireguard_peer,device=wg0,public_key=KEY last_handshake_time_ns=Ni,rx_bytes=Ni,tx_bytes=Ni
+# A tag value has its commas, equals signs and spaces escaped (a base64
+# key ends in "=").  Only `wg show DEV latest-handshakes` and `wg show
+# DEV transfer` are asked: they print the peers' public keys, never a
+# private key.  A device wg cannot read prints no line and makes the exit
+# status 1, with wg's message on stderr: a zero would be recorded as a
+# real value, an error is recorded as an error.
+# Exit status: 0 every device read, 1 a device not read, 2 usage error.
+set -eu
+
+prog=${0##*/}
+
+# wg(8) is in /usr/bin (FreeBSD base, Linux) or /usr/local/bin (the
+# wireguard-tools package), which a daemon's minimal PATH may leave out.
+PATH=$PATH:/usr/bin:/usr/local/bin
+
+usage() {
+    printf 'usage: %s [device ...]\n' "$prog"
+}
+
+while getopts h opt; do
+    case $opt in
+    h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+if [ "$#" -eq 0 ]; then
+    if ! devices=$(wg show interfaces); then
+        printf '%s: cannot list the WireGuard interfaces\n' "$prog" >&2
+        exit 1
+    fi
+    # interface names have no spaces: wg prints them separated by one
+    # shellcheck disable=SC2086
+    set -- $devices
+fi
+
+# The peers of device $1, from its transfer ($2) and latest-handshakes
+# ($3) listings: every peer is in the first, a handshake defaults to 0.
+# The nanoseconds are the seconds followed by nine zeros, since awk's
+# numbers are doubles and lose the last digits of a product this large.
+peers() {
+    printf '%s\n--\n%s\n' "$3" "$2" | awk -v dev="$1" '
+    function tag(s,    r, c, i) {
+        r = ""
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (c == "," || c == "=" || c == " ") r = r "\\"
+            r = r c
+        }
+        return r
+    }
+    $0 == "--" { peers = 1; next }
+    !peers { if (NF >= 2) shake[$1] = $2; next }
+    NF >= 3 {
+        ns = ($1 in shake && shake[$1] != 0) ? shake[$1] "000000000" : 0
+        printf "wireguard_peer,device=%s,public_key=%s " \
+            "last_handshake_time_ns=%si,rx_bytes=%si,tx_bytes=%si\n",
+            tag(dev), tag($1), ns, $2, $3
+    }'
+}
+
+status=0
+for dev in "$@"; do
+    if ! transfer=$(wg show "$dev" transfer) ||
+        ! shakes=$(wg show "$dev" latest-handshakes); then
+        printf '%s: cannot read the peers of %s\n' "$prog" "$dev" >&2
+        status=1
+        continue
+    fi
+    peers "$dev" "$transfer" "$shakes"
+done
+exit "$status"

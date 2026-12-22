@@ -416,6 +416,30 @@ the same way, and the table pads a UTF-8 name by its characters, its
 continuation bytes discounted.
 
 
+## wireguard-peers and postfix-queue: an error, never a zero
+
+Both feed telegraf's exec input, whose dashboards read their measurement
+and field names, so their output is the one the helpers they replace
+printed, byte for byte, and the suite pins it. What changed is failure:
+those helpers ran `wg` and `postqueue | jq` inside pipelines, where the
+shell sees only the last command's status, and printed zeros when the
+first failed -- an empty queue, a peer that never handshook, recorded as
+real values. Each command's output is now captured and its status
+checked on its own; what could not be read prints no line, the reason
+goes to stderr, and the exit status is 1, which telegraf records as an
+error. `wireguard-peers` still prints the devices it could read.
+
+The handshake becomes nanoseconds by appending nine zeros to the
+seconds rather than by multiplying in awk, whose numbers are doubles and
+would round a product near 2e18. `postfix-queue` keeps `jq` for
+`postqueue -j`'s one object per line: the listing carries free text
+(delay reasons, addresses), and a field read by sed or awk out of a JSON
+line could be matched inside one. Like every tool's own dependency it is
+named in the README and not declared by the port. They append the
+directories `wg`, `postqueue` and `jq` live in to `PATH`, as the sbin
+rule above does, since a daemon's own `PATH` may lack them.
+
+
 ## The FreeBSD port: in the tree, a snapshot, and few dependencies
 
 The port lives in `ports/sysutils/systools`, as `optique` keeps its own,
