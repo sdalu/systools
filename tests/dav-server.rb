@@ -19,8 +19,8 @@
 # time-range; no recurrence is expanded), GET, PUT and DELETE with
 # If-Match and If-None-Match, and PROPPATCH.  A request without Basic
 # credentials gets 401.  Each request is logged to LOG as one line,
-# "VERB PATH user=U depth=D if-match=E if-none-match=E", and the port
-# chosen is written to PORTFILE once it listens.
+# "VERB PATH user=U depth=D if-match=E if-none-match=E password=P", and
+# the port chosen is written to PORTFILE once it listens.
 
 require "base64"
 require "digest"
@@ -93,8 +93,8 @@ class Server
 
     def serve(socket)
         req = Exchange.read(socket) or return
-        user = credentials(req)
-        log(req, user)
+        user, password = credentials(req)
+        log(req, user, password)
         return Exchange.write(socket, "401 Unauthorized") if user.nil?
 
         status, body, headers = answer(req)
@@ -107,15 +107,16 @@ class Server
         auth = req.headers["authorization"].to_s
         return unless auth.start_with?("Basic ")
 
-        Base64.decode64(auth.delete_prefix("Basic ")).split(":", 2).first
+        Base64.decode64(auth.delete_prefix("Basic ")).split(":", 2)
     end
 
-    def log(req, user)
+    def log(req, user, password)
         File.open(@log, "a") do |out|
             out.puts [req.verb, req.path, "user=#{user}",
                       "depth=#{req.headers["depth"]}",
                       "if-match=#{req.headers["if-match"]}",
-                      "if-none-match=#{req.headers["if-none-match"]}"]
+                      "if-none-match=#{req.headers["if-none-match"]}",
+                      "password=#{password}"]
                      .join(" ")
         end
     end

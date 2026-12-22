@@ -436,6 +436,11 @@ The local time zone, in which times are read and written.
 .It Pa ~/.authinfo , Pa ~/.netrc
 The user and password, as the entry of the server
 .Pq Ql machine host login user password secret .
+A word in double quotes may hold spaces, with
+.Ql \e\&"
+for a quote and
+.Ql \e\e
+for a backslash inside it; an unterminated quote is an error.
 .It Pa ~/.local/share/caldav/
 Where
 .Fl B

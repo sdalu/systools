@@ -135,7 +135,11 @@ printf 'X-OTHER:1\r\n' >> "$books/Default/ada.vcf"
 awk '{ sub(/^FN:Ada Lovelace/, "FN:Ada King"); print }' "\$1" \
     > "\$1.new" && mv -f -- "\$1.new" "\$1"
 EOF
+# The kept copy goes under the suite's own directory, not /tmp.
+mkdir -p "$tmp/kept-copies"
+export TMPDIR="$tmp/kept-copies"
 EDITOR="sh $tmp/ed-race" dav edit ada-1
+unset TMPDIR
 check_rc 1 "edit, changed on the server meanwhile: exit 1"
 check_in "$err" "the card changed on the server; your edits are kept in" \
     "edit, a conflict: said so, and the copy named"
@@ -216,6 +220,7 @@ EOF
 #!/bin/sh
 grep -v '^UID:' "$1" > "$1.new"; mv -f -- "$1.new" "$1"
 EOF
+    export TMPDIR="$tmp/kept-copies"
     for ed in empty nofn nouid; do
         EDITOR="sh $tmp/ed-$ed" dav edit hedy-1
         check_rc 1 "edit, the file left $ed: exit 1"
@@ -230,6 +235,7 @@ awk '/^FN:/ { printf "FN:Ren\351\n"; next } { print }' "$1" > "$1.new"
 mv -f -- "$1.new" "$1"
 EOF
     EDITOR="sh $tmp/ed-latin1" dav edit hedy-1
+    unset TMPDIR
     check_rc 1 "edit, a file not in UTF-8: exit 1"
     check_in "$err" "your edits are kept in" \
         "edit, a file not in UTF-8: the copy named"
@@ -325,6 +331,26 @@ printf 'macdef init\nmachine 127.0.0.1 login macro@example.org\n\n%s\n' \
 run carddav -U "$url" books
 check_in "$(cat "$dav_log")" "user=netrc@example.org" \
     "a netrc macdef: its body skipped, up to the blank line"
+# A double-quoted word may hold spaces; \" is a quote and \\ a backslash.
+printf '%s\n' \
+    'machine 127.0.0.1 login netrc@example.org password "a b\"c\\d"' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run carddav -U "$url" books
+check_rc 0 "a netrc quoted password: succeeds"
+check_in "$(cat "$dav_log")" 'password=a b"c\d' \
+    "a netrc quoted password: spaces, a quote and a backslash kept"
+printf '%s\n' \
+    'machine 127.0.0.1 login netrc@example.org password "never shown' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run carddav -U "$url" books
+check_rc 1 "a netrc unterminated quote: exit 1"
+check_in "$err" "$HOME/.netrc: unterminated double quote" \
+    "a netrc unterminated quote: the file named"
+check_not_in "$err" "never shown" \
+    "a netrc unterminated quote: the line not echoed"
+check_eq "$(cat "$dav_log")" "" "a netrc unterminated quote: nothing asked"
 rm -f -- "$HOME/.netrc"
 
 # $EMAIL: after CARDDAV_USER and the entry's login, before nothing else.

@@ -343,11 +343,12 @@ module CardDAV
 
         # The first machine entry for host in ~/.authinfo, then ~/.netrc
         # (same syntax; # comments and backslash-continued lines are
-        # skipped); else, as netrc(5) has it, the first default entry.
+        # skipped; a word in double quotes may hold spaces); else, as
+        # netrc(5) has it, the first default entry.
         def netrc(host)
             entries = %w[.authinfo .netrc].flat_map do |name|
                 file = File.join(Dir.home, name)
-                File.readable?(file) ? netrc_entries(File.binread(file)) : []
+                File.readable?(file) ? netrc_entries(File.binread(file), file) : []
             end
             entries.find { it["machine"] == host } ||
                 entries.find { it["default"] } || {}
@@ -356,7 +357,7 @@ module CardDAV
         # Every entry, in order: { "machine" => host, "login" => ... },
         # the default one with "default" => true.  A macdef's body, the
         # lines up to the next blank one, is skipped.
-        def netrc_entries(text)
+        def netrc_entries(text, file)
             entries = []
             key = nil
             macro = false
@@ -364,10 +365,33 @@ module CardDAV
                 if macro
                     macro = !line.strip.empty?
                 elsif !line.lstrip.start_with?("#")
-                    key, macro = netrc_words(line.split, entries, key)
+                    key, macro = netrc_words(netrc_split(line, file), entries, key)
                 end
             end
             entries
+        end
+
+        # The words of a line, split on whitespace, except that a word
+        # starting with a double quote runs to the next unescaped one,
+        # \" being a quote and \\ a backslash inside it.  An unterminated
+        # quote would cut a password short, so it is an error naming the
+        # file (never the line).
+        def netrc_split(line, file)
+            words = []
+            rest  = line.strip
+            until rest.empty?
+                if rest.start_with?('"')
+                    quoted = rest.match(/\A"((?:[^"\\]|\\.)*)"(?=\s|\z)/m) or
+                        raise Error, "#{file}: unterminated double quote"
+                    words << quoted[1].gsub(/\\(.)/m, '\1')
+                    rest = quoted.post_match.lstrip
+                else
+                    word, rest = rest.split(/\s+/, 2)
+                    words << word
+                    rest = rest.to_s
+                end
+            end
+            words
         end
 
         # Adds a line's words to entries; returns the keyword still

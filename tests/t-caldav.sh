@@ -223,7 +223,11 @@ sh "$tmp/ed-rename" "\$1"
 EOF
 awk '{ sub(/SUMMARY:Team sync/, "SUMMARY:Team meeting"); print }' \
     "$cals/Default/team.ics" > "$tmp/t" && mv "$tmp/t" "$cals/Default/team.ics"
+# The kept copy goes under the suite's own directory, not /tmp.
+mkdir -p "$tmp/kept-copies"
+export TMPDIR="$tmp/kept-copies"
 EDITOR="sh $tmp/ed-race" cal edit team-1
+unset TMPDIR
 check_rc 1 "edit, changed on the server meanwhile: exit 1"
 check_in "$err" "the event changed on the server; your edits are kept in" \
     "edit, a conflict: said so, and the copy named"
@@ -636,6 +640,26 @@ printf 'macdef init\nmachine 127.0.0.1 login macro@example.org\n\n%s\n' \
 run caldav -U "$url" calendars
 check_in "$(cat "$dav_log")" "user=netrc@example.org" \
     "a netrc macdef: its body skipped, up to the blank line"
+# A double-quoted word may hold spaces; \" is a quote and \\ a backslash.
+printf '%s\n' \
+    'machine 127.0.0.1 login netrc@example.org password "a b\"c\\d"' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run caldav -U "$url" calendars
+check_rc 0 "a netrc quoted password: succeeds"
+check_in "$(cat "$dav_log")" 'password=a b"c\d' \
+    "a netrc quoted password: spaces, a quote and a backslash kept"
+printf '%s\n' \
+    'machine 127.0.0.1 login netrc@example.org password "never shown' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run caldav -U "$url" calendars
+check_rc 1 "a netrc unterminated quote: exit 1"
+check_in "$err" "$HOME/.netrc: unterminated double quote" \
+    "a netrc unterminated quote: the file named"
+check_not_in "$err" "never shown" \
+    "a netrc unterminated quote: the line not echoed"
+check_eq "$(cat "$dav_log")" "" "a netrc unterminated quote: nothing asked"
 rm -f -- "$HOME/.netrc"
 
 # $EMAIL: after CALDAV_USER and the entry's login, before nothing else.
