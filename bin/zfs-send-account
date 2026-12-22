@@ -8,7 +8,8 @@
 # differs, so a rerun with other arguments is the update:
 #   - the account USER (default zfs-send) exists: created when absent,
 #     with no password, /bin/sh, and a home of its own, mode 700
-#     (/var/db/USER on FreeBSD, /var/lib/USER on Linux); an existing
+#     (/var/db/USER on FreeBSD, /var/lib/USER on Linux), refused when
+#     any path is there already, a directory included; an existing
 #     account is used, never modified, only when it is this tool's: not
 #     uid 0, its comment the one given at creation, its home its own;
 #   - its HOME/.ssh/authorized_keys (dir 700, file 600, the user's) is
@@ -25,7 +26,9 @@
 #     send:raw, send:encrypted) there; on every other dataset, those six
 #     granted to it directly are taken back.  Any other permission it
 #     holds is named on stderr, never removed; so is one of the six
-#     granted to everyone or to a group it is in, beyond the run's own.
+#     granted to everyone or to a group it is in, beyond the run's own,
+#     and a permission set granted to it that carries any of the six
+#     (its nested sets expanded); the six are still granted directly.
 # Every refusal comes before the first change; no -k or no dataset is a
 # usage error, never an empty set, and so is an -f wildcard or /0.  Each change is printed; a run that
 # finds nothing to do says "nothing to change".
@@ -296,9 +299,9 @@ EOF
 # link (the account would follow it with its own rights only, but sshd
 # would not), a .ssh that is no directory, an authorized_keys that is no
 # regular file (the key would go inside a directory, or into a fifo,
-# where sshd never reads it), and, once the account exists ($uid set),
-# either of them it does not own.  Sets l_ssh and l_keys to their
-# listings, empty for a path not there.
+# where sshd never reads it), and either of them the account does not
+# own.  Sets l_ssh and l_keys to their listings, empty for a path not
+# there.
 check_paths() {
     local ssh_dir="$1/.ssh" keys="$1/.ssh/authorized_keys"
     l_ssh=$(listing_of "$ssh_dir")
@@ -307,7 +310,7 @@ check_paths() {
     '') ;;
     l*) die "$ssh_dir is a symbolic link: not following it" ;;
     d*)
-        [ -z "$uid" ] || owned "$ssh_dir" "$l_ssh"
+        owned "$ssh_dir" "$l_ssh"
         l_keys=$(listing_of "$keys")
         ;;
     *) die "$ssh_dir is not a directory" ;;
@@ -315,27 +318,23 @@ check_paths() {
     case $l_keys in
     '') ;;
     l*) die "$keys is a symbolic link: not following it" ;;
-    -*) [ -z "$uid" ] || owned "$keys" "$l_keys" ;;
+    -*) owned "$keys" "$l_keys" ;;
     *) die "$keys is not a regular file" ;;
     esac
 }
 
-# Before the account is made, the home it will take may be there
-# already: refuse now what install_keys would refuse once it is made,
-# so that no refusal comes after the first change.
+# Before the account is made, refuse any path at the home it will take:
+# pw and useradd would adopt a directory there, and whatever it holds,
+# keys included, for the account; a link or a file would leave it no
+# home of its own.  The home is made by this tool.
 check_new_home() {
-    local h l l_ssh l_keys
+    local h
     case $os in
     FreeBSD) h=/var/db/$user ;;
     *) h=/var/lib/$user ;;
     esac
-    l=$(listing_of "$h")
-    case $l in
-    '') ;;
-    l*) die "$h is a symbolic link: not following it" ;;
-    d*) check_paths "$h" ;;
-    *) die "$h is not a directory" ;;
-    esac
+    [ -z "$(listing_of "$h")" ] ||
+        die "$h is there already; the home of $user is made by this tool"
 }
 
 # Make HOME/.ssh/authorized_keys exactly $want: the account is the
@@ -391,31 +390,65 @@ install_keys() {
 # descendants only, "inherited PERM" for one granted on an ancestor;
 # and "shared HOLDER PERM" for one granted on the dataset itself to
 # everyone or to a group the user is in ($member_of), HOLDER
-# "everyone" or "group:NAME".
+# "everyone" or "group:NAME"; and "through PERM @SET" for each
+# permission a set granted to the user carries, of any kind, its nested
+# sets expanded.  A set is the one of that name defined where it is
+# granted, or on the nearest ancestor that defines it.
 held_on() {
     local listing
     listing=$(zfs allow "$1") || return 1
     printf '%s\n' "$listing" |
-        awk -v user="$user" -v ds="$1" -v groups="$member_of" '
-        # The name is all between "on " and the blank before the dashes
-        # that pad the header: it may hold spaces itself.
+        ZSA_USER=$user ZSA_DS=$1 ZSA_GROUPS=$member_of awk '
+        # A set holds sets in turn, maybe itself: each is expanded once.
+        function expand(name, from,   l, n, q, i) {
+            if (name in seen) return
+            seen[name] = 1
+            for (l = from; l <= b; l++) if ((l, name) in def) break
+            if (l > b) return
+            n = split(def[l, name], q, ",")
+            for (i = 1; i <= n; i++)
+                if (q[i] ~ /^@/) expand(q[i], l)
+                else print "through", q[i], top
+        }
         BEGIN {
-            n = split(groups, g, " ")
+            user = ENVIRON["ZSA_USER"]
+            ds = ENVIRON["ZSA_DS"]
+            n = split(ENVIRON["ZSA_GROUPS"], g, " ")
             for (i = 1; i <= n; i++) in_group[g[i]] = 1
         }
+        # The name is all between "on " and the blank before the dashes
+        # that pad the header: it may hold spaces itself.  The blocks
+        # come the dataset first, then each ancestor up.
         /^---- Permissions on / {
             on = substr($0, 21)
             sub(/ -*$/, "", on)
+            b++
             next
         }
+        /^Permission sets:/ { kind = "set"; next }
         /^Local permissions:/ { kind = "l"; next }
         /^Descendent permissions:/ { kind = "d"; next }
         /^Local\+Descendent permissions:/ { kind = "ld"; next }
         /^[^ \t]/ { kind = ""; next }
+        # "@NAME PERMS": a set name may hold spaces, a permission none.
+        kind == "set" {
+            s = $0
+            sub(/^[ \t]+/, "", s)
+            if (!match(s, / [^ ]*$/)) next
+            def[b, substr(s, 1, RSTART - 1)] = substr(s, RSTART + 1)
+            next
+        }
         kind != "" && $1 == "user" && $2 == user {
             how = (on == ds) ? kind : "inherited"
-            n = split($3, p, ",")
-            for (i = 1; i <= n; i++) print how, p[i]
+            s = $0
+            sub(/^[ \t]*user[ \t]+[^ \t]+[ \t]+/, "", s)
+            n = split(s, p, ",")
+            for (i = 1; i <= n; i++)
+                if (p[i] !~ /^@/) print how, p[i]
+                else if (!(p[i] in granted)) {
+                    granted[p[i]] = b
+                    sets[++ns] = p[i]
+                }
             next
         }
         kind != "" && on == ds && $1 == "everyone" {
@@ -426,6 +459,13 @@ held_on() {
         kind != "" && on == ds && $1 == "group" && ($2 in in_group) {
             n = split($3, p, ",")
             for (i = 1; i <= n; i++) print "shared", "group:" $2, p[i]
+        }
+        END {
+            for (k = 1; k <= ns; k++) {
+                split("", seen)
+                top = sets[k]
+                expand(top, granted[top])
+            }
         }'
 }
 
@@ -469,7 +509,9 @@ warn_shared() {
         }
         $1 == "shared" && ($3 in ok) && !($3 in no) && !seen[$2, $3]++ {
             if (!($2 in perms)) who[++k] = $2
-            perms[$2] = ($2 in perms) ? perms[$2] "," $3 : $3
+            # mawk makes the element before it reads the right side
+            v = ($2 in perms) ? perms[$2] "," $3 : $3
+            perms[$2] = v
         }
         END {
             for (i = 1; i <= k; i++) {
@@ -480,6 +522,32 @@ warn_shared() {
         }' | while IFS= read -r line; do
         warn "$line on $1, and $user with it; left as it is"
     done
+}
+
+# Name on stderr each permission set the list $2 (dataset $1's) shows
+# the user holding that carries permissions this tool manages: the set
+# is a grant whose content is not this tool's, so it is never taken
+# back, and a set carrying none of them is not this tool's concern.
+warn_sets() {
+    local perms name
+    printf '%s\n' "$2" | awk -v managed="$managed" '
+        BEGIN {
+            n = split(managed, m, " ")
+            for (i = 1; i <= n; i++) ok[m[i]] = 1
+        }
+        $1 == "through" && ($2 in ok) {
+            s = $0
+            sub(/^through [^ ]+ /, "", s)
+            if (seen[s, $2]++) next
+            if (!(s in perms)) who[++k] = s
+            # mawk makes the element before it reads the right side
+            v = (s in perms) ? perms[s] "," $2 : $2
+            perms[s] = v
+        }
+        END { for (i = 1; i <= k; i++) print perms[who[i]], who[i] }' |
+        while IFS=' ' read -r perms name; do
+            warn "$user holds $perms through $name on $1; left as it is"
+        done
 }
 
 # Take the permissions $2, a comma list, from the user on dataset $1.
@@ -505,6 +573,7 @@ delegate() {
     done
     warn_others "$ds" "$held" 'ld|l|d|inherited'
     warn_shared "$ds" "$held" "$grant"
+    warn_sets "$ds" "$held"
     [ "$missing" -eq 1 ] || return 0
     perms=$(printf '%s\n' "$grant" | tr ' ' ',')
     log "allow $user $perms on $ds"
@@ -524,6 +593,7 @@ undelegate() {
     [ -z "$drop" ] || unallow "$ds" "$drop"
     warn_others "$ds" "$held" 'ld|l|d'
     warn_shared "$ds" "$held" ''
+    warn_sets "$ds" "$held"
 }
 
 # Refuse an -f element that lets a key in from anywhere, the very thing

@@ -54,6 +54,15 @@ on Linux by
 .Ql useradd --system ,
 which leaves the password locked, its home
 .Pa /var/lib/ Ns Ar user .
+The home is made by this tool: when any path is there already, a
+directory included, the run is refused, under
+.Fl n
+too, as
+.Ql pw
+and
+.Ql useradd
+would adopt a directory there, and the keys it may hold, for the new
+account.
 An account that exists is used, never modified, only when it is this
 tool's: its uid is not 0, its comment is exactly
 .Dq ZFS send for replication ,
@@ -99,12 +108,7 @@ or
 .Pa authorized_keys
 owned by another, a symbolic link, or an
 .Pa authorized_keys
-that is not a regular file is refused, not repaired; when the account
-is still to be made and its home is there already, the home, its
-.Pa .ssh
-and its
-.Pa authorized_keys
-are checked so before it is.
+that is not a regular file is refused, not repaired.
 .It
 On each
 .Ar dataset
@@ -153,6 +157,14 @@ So is one of the six granted on a dataset to everyone or to a group
 is in, unless the run grants it there too: such a grant is not
 .Ar user Ns 's
 own, and is never removed.
+A permission set granted to
+.Ar user ,
+on a dataset, for its descendants, or on an ancestor, is never removed
+either, nor named as a permission beyond the six: when the set, the
+sets it holds expanded, carries any of the six, the set is named, as
+.Dq Ar user No holds Ar perms No through Ar @set No on Ar dataset ;
+one carrying none is not mentioned.
+The six are granted directly all the same.
 .Sh OPTIONS
 .Bl -tag -width "-k keyfile"
 .It Fl f Ar from
@@ -230,7 +242,8 @@ It exits 1 when not run as root, on a system other than
 .Fx
 or Linux, when a key file is refused or a dataset does not exist, when
 the account exists but is not this tool's, when a path under its home
-is refused, and when a change fails; 2 on a usage error: a missing or
+is refused, when a path is at the home of an account still to be made,
+and when a change fails; 2 on a usage error: a missing or
 empty
 .Fl f ,
 one with a wildcard or a /0 block,
@@ -290,7 +303,9 @@ A permission granted by hand to
 .Ar user
 that is one of the six it manages is taken back like its own, on a
 dataset not given; one granted to its group or to everyone is named,
-never removed.
+never removed, and so is one it holds through a permission set.
+A permission set granted to its group or to everyone is neither named
+nor removed.
 .Pp
 The check on
 .Fl f

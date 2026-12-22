@@ -4,11 +4,12 @@
 # made exactly the keys given (added, updated, removed, reordered), the
 # modes, the permissions delegated for each -p, a change of -p, a
 # dataset dropped, a permission beyond them named and kept, grants to
-# everyone or the account's groups named and kept, everything under the
-# home done as the account (su, setpriv) and no chown, -n on each
-# change, and every refusal (an account not this tool's, a link, -f
-# wildcards and /0), each leaving no account, no file and no zfs allow
-# behind.
+# everyone or the account's groups named and kept, permission sets
+# granted to it named and kept, everything under the home done as the
+# account (su, setpriv) and no chown, -n on each change, and every
+# refusal (an account not this tool's, a link, a path at a new account's
+# home, -f wildcards and /0), each leaving no account, no file and no
+# zfs allow behind.
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "$0")/lib.sh"
 
@@ -617,6 +618,61 @@ check_not_in "$err" "group backup" \
     "shared grants given: a grant the run makes too is not"
 check_not_in "$(cat "$ZFS_LOG")" "unallow" "shared grants given: none taken back"
 
+# --- permission sets granted to the account: named, never taken back
+# On a dataset given, the set is named and the grant still made directly.
+fresh
+{
+    printf 'tank/a\ts\tset\t@backup\thold,send,snapshot\n'
+    printf 'tank/a\tld\tuser\tzfs-send\t@backup\n'
+} >> "$ZFS_STATE.allow"
+run zfs-send-account -f 1.2.3.4 -k "$key" tank/a
+check_rc 0 "set given: succeeds"
+check_in "$err" \
+    "zfs-send holds hold,send through @backup on tank/a; left as it is" \
+    "set given: the managed permissions it carries are named"
+check_not_in "$err" "also holds" "set given: not named as a permission"
+check_eq "$(cat "$ZFS_LOG")" \
+    "allow -u zfs-send send,hold,release,bookmark tank/a" \
+    "set given: the grant made directly, the set not taken back"
+check_eq "$(grep -c @backup "$ZFS_STATE.allow")" 2 \
+    "set given: the set and its grant kept"
+logs_reset
+run zfs-send-account -f 1.2.3.4 -k "$key" tank/a
+check_eq "$out" "zfs-send-account: nothing to change" \
+    "set given: a second run has nothing to change"
+check_in "$err" "holds hold,send through @backup on tank/a" \
+    "set given: a second run names it again"
+
+# Nested sets, in a cycle, on an ancestor not given; a set holding none
+# of the managed permissions; a set whose name holds a space.
+fresh
+{
+    printf 'tank\ts\tset\t@outer\t@inner,snapshot\n'
+    printf 'tank\ts\tset\t@inner\trelease,@outer\n'
+    printf 'tank\tld\tuser\tzfs-send\t@outer\n'
+    printf 'tank/b\ts\tset\t@snap\tsnapshot,diff\n'
+    printf 'tank/b\tl\tuser\tzfs-send\t@snap\n'
+    printf 'tank/b\ts\tset\t@my set\tbookmark\n'
+    printf 'tank/b\td\tuser\tzfs-send\t@my set\n'
+} >> "$ZFS_STATE.allow"
+cp -- "$ZFS_STATE.allow" "$tmp/allow.before"
+run zfs-send-account -f 1.2.3.4 -k "$key" tank/a
+check_rc 0 "nested sets: succeeds"
+check_in "$err" "zfs-send holds release through @outer on tank; left" \
+    "nested sets: a nested set's permission named where it is granted"
+check_in "$err" "zfs-send holds release through @outer on tank/a; left" \
+    "nested sets: and where it is inherited"
+check_in "$err" "zfs-send holds bookmark through @my set on tank/b; left" \
+    "nested sets: a set whose name holds a space is named"
+check_not_in "$err" "@snap" \
+    "nested sets: a set holding no managed permission is not named"
+check_not_in "$err" "also holds" "nested sets: no set named as a permission"
+check_eq "$(cat "$ZFS_LOG")" \
+    "allow -u zfs-send send,hold,release,bookmark tank/a" \
+    "nested sets: none taken back"
+check_eq "$(grep -v '^tank/a	ld	user' "$ZFS_STATE.allow")" \
+    "$(cat "$tmp/allow.before")" "nested sets: every set and grant kept"
+
 # --- -f: nothing that lets a key in from anywhere
 for f in '*' '10.0.0.*' 'host?.example.org' '!*' '10.0.0.5,*'; do
     refused "-f $f" 2 "-f: no wildcard: " -f "$f" -k "$key" tank/a
@@ -669,8 +725,8 @@ for c in '' ' crlf@vault'; do
         "CRLF key${c:+ with a comment}: written without the CR"
 done
 
-# --- a home already there for an account not made yet: its paths are
-# checked before the account is created, so a refusal changes nothing.
+# --- a path at the home of an account not made yet, whatever it is, is
+# refused before the account is created, so a refusal changes nothing.
 # early NAME NEEDLE OS — under the home of OS, set up by the caller, the
 # run, and its -n, refuse saying NEEDLE, and no account is made.
 early() {
@@ -688,23 +744,30 @@ early() {
     done
     export FAKE_UNAME=FreeBSD
 }
+made_here="the home of zfs-send is made by this tool"
 fresh
 mkdir -p -- "$home"
-: > "$home/.ssh"
-early ".ssh a file, before the account" "/var/db/zfs-send/.ssh is not a directory" \
-    FreeBSD
+early "home an empty directory, before the account" \
+    "/var/db/zfs-send is there already; $made_here" FreeBSD
 fresh
-mkdir -p -- "$home"
-ln -s "$tmp/elsewhere" "$home/.ssh"
-early ".ssh a link, before the account" "symbolic link" FreeBSD
+mkdir -p -- "$FAKE_ROOT/var/lib/zfs-send/.ssh"
+printf 'ssh-ed25519 AAAAadmin admin@host\n' \
+    > "$FAKE_ROOT/var/lib/zfs-send/.ssh/authorized_keys"
+early "home a directory with keys, before the account" \
+    "/var/lib/zfs-send is there already; $made_here" Linux
+check_eq "$(cat "$FAKE_ROOT/var/lib/zfs-send/.ssh/authorized_keys")" \
+    "ssh-ed25519 AAAAadmin admin@host" \
+    "home a directory with keys, before the account: its keys unchanged"
 fresh
-mkdir -p -- "$home/.ssh/authorized_keys"
-early "authorized_keys a directory, before the account" \
-    "not a regular file" FreeBSD
+mkdir -p -- "$FAKE_ROOT/var/db"
+: > "$home"
+early "home a file, before the account" \
+    "/var/db/zfs-send is there already; $made_here" FreeBSD
 fresh
 mkdir -p -- "$FAKE_ROOT/var/lib"
 ln -s "$tmp" "$FAKE_ROOT/var/lib/zfs-send"
-early "home a link, before the account" "symbolic link" Linux
+early "home a link, before the account" \
+    "/var/lib/zfs-send is there already; $made_here" Linux
 
 check_eq "$(cat "$CHOWN_LOG")" "" "no run called chown"
 

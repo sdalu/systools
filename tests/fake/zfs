@@ -19,9 +19,11 @@
 # when none; "get -H -o name,value -s local -t snapshot -d 1 PROPERTY
 # DATASET" prints the snapshots' local values only.  Delegations live
 # in $ZFS_STATE.allow, lines "DATASET<TAB>KIND<TAB>user|group|everyone
-# <TAB>WHO<TAB>PERMS", KIND l, d or ld, WHO empty for everyone: "allow
-# DATASET" prints them as real zfs does, the dataset's block then each
-# ancestor's; "allow -u USER PERMS
+# <TAB>WHO<TAB>PERMS", KIND l, d or ld, WHO empty for everyone, PERMS
+# naming a permission set as @SET; a permission set is a line
+# "DATASET<TAB>s<TAB>set<TAB>@SET<TAB>PERMS".  "allow DATASET" prints
+# them as real zfs does, the dataset's block then each ancestor's, its
+# permission sets first; "allow -u USER PERMS
 # DATASET" adds PERMS to USER's ld line and "unallow -u USER PERMS
 # DATASET" takes them from each of USER's lines there, both logged.
 # "list -H -o name -t filesystem,volume" alone lists every dataset.
@@ -250,6 +252,7 @@ allow)
         while :; do
             awk -F '\t' -v ds="$ds" '
                 $1 != ds { next }
+                $3 == "set" { sets = sets "\t" $4 " " $5 "\n"; n++; next }
                 $3 == "everyone" {
                     line[$2] = line[$2] "\teveryone " $5 "\n"
                     n++
@@ -261,6 +264,7 @@ allow)
                     h = "---- Permissions on " ds " "
                     while (length(h) < 70) h = h "-"
                     print h
+                    if (sets != "") printf "Permission sets:\n%s", sets
                     if ("l" in line) printf "Local permissions:\n%s", line["l"]
                     if ("d" in line)
                         printf "Descendent permissions:\n%s", line["d"]
