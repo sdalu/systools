@@ -53,12 +53,18 @@ is_gnu_make() {
 }
 
 # write_shim name target — a #!/bin/sh trampoline execing an absolute
-# path, as $SHIM_DIR/name.d/name, a directory that holds only it.
+# path, as $SHIM_DIR/name.d/name, a directory that holds only it.  A
+# relative target (bash and dash keep `command -v ./gmake` as given) is
+# taken from the current directory: the shim runs from the build's.
 # shellcheck disable=SC3043  # `local` is supported by every shell we target
 write_shim() {
     local name target tmp
     name=$1
     target=$2
+    case "$target" in
+        /*) ;;
+        *) target=$(pwd)/$target ;;
+    esac
     case "$target" in
         *\'*) err "refusing to shim a path containing a quote: $target" ;;
         "$SHIM_DIR"/*) err "shim target is itself a shim: $target" ;;

@@ -1,6 +1,7 @@
 #!/bin/sh
 # with-gnu-make: the make shim, kept off PATH once make is GNU and never
-# removed from under a run still going, and the refusals.  The gcc half depends on whether the host has a gcc, so it
+# removed from under a run still going, a relative GNU_MAKE made absolute,
+# and the refusals.  The gcc half depends on whether the host has a gcc, so it
 # is not pinned here.
 # shellcheck source=tests/lib.sh
 . "$(dirname -- "$0")/lib.sh"
@@ -92,6 +93,21 @@ check_eq "$out" "$tmp/home/.cache/with-gnu-make/bin/make.d" \
 unset XDG_CACHE_HOME
 HOME=$was_home
 export SHIM_DIR="$tmp/shims"
+PATH=$base
+cd "$was" || exit 1
+
+# A relative GNU_MAKE is taken from the current directory: the shim's
+# target is absolute, and found from elsewhere.
+cd "$tmp/gnu" || exit 1
+PATH=$tmp/bsd:$base
+export GNU_MAKE=./gmake
+run with-gnu-make sh -c 'cd / && make --version'
+check_rc 0 "a relative GNU_MAKE: exit 0"
+check_eq "$out" "GNU Make 4.4.1" \
+    "a relative GNU_MAKE: the shim found from another directory"
+check_in "$(sed -n 2p "$SHIM_DIR/make.d/make")" "exec '/" \
+    "a relative GNU_MAKE: the shim's target absolute"
+export GNU_MAKE="$tmp/gnu/gmake"
 PATH=$base
 cd "$was" || exit 1
 
