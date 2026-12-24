@@ -222,6 +222,41 @@ p2j '596x842' -w 600
 check_eq "$(ls -A "$tmp/w/out" 2> /dev/null; jpgs)" "./doc.jpg " \
     "a good run leaves the page under its name and nothing else beside it"
 
+# A page there already is treated as a plain write would treat it.
+mkdir -p "$tmp/w/keep"
+printf 'old\n' > "$tmp/w/keep/target.jpg"
+ln -s target.jpg "$tmp/w/keep/doc.jpg"
+p2j '596x842' -w 600 -o keep
+check_rc 0 "a symlinked page: succeeds"
+check_eq "$(find "$tmp/w/keep/doc.jpg" -type l)" "$tmp/w/keep/doc.jpg" \
+    "a symlinked page: the link is kept"
+check_eq "$(wc -c < "$tmp/w/keep/target.jpg" | tr -d ' ')" 9200 \
+    "a symlinked page: the file it points to is the new page"
+check_eq "$(ls -A "$tmp/w/keep")" "doc.jpg
+target.jpg" "a symlinked page: nothing else beside it"
+rm -f -- "$tmp/w/keep/doc.jpg" "$tmp/w/keep/target.jpg"
+printf 'old\n' > "$tmp/w/keep/doc.jpg"
+chmod 640 "$tmp/w/keep/doc.jpg"
+p2j '596x842' -w 600 -o keep
+check_rc 0 "a page of mode 640: succeeds"
+check_eq "$(find "$tmp/w/keep/doc.jpg" -perm 640)" "$tmp/w/keep/doc.jpg" \
+    "a page of mode 640: the mode is kept"
+check_eq "$(wc -c < "$tmp/w/keep/doc.jpg" | tr -d ' ')" 9200 \
+    "a page of mode 640: the new page"
+chmod 444 "$tmp/w/keep/doc.jpg"
+if [ -w "$tmp/w/keep/doc.jpg" ]; then
+    pass "skipped: a read-only page, this user writes it anyway"
+else
+    p2j '596x842' -w 600 -o keep
+    check_rc 1 "a read-only page: exit 1"
+    check_in "$err" "keep/doc.jpg: not writable" "a read-only page: said so"
+    check_eq "$(find "$tmp/w/keep/doc.jpg" -perm 444)" "$tmp/w/keep/doc.jpg" \
+        "a read-only page: left as it was"
+    check_eq "$(ls -A "$tmp/w/keep")" "doc.jpg" \
+        "a read-only page: no temporary file beside it"
+fi
+rm -rf -- "$tmp/w/keep"
+
 # mozjpeg beside libjpeg's cjpeg: its own log and its own -version
 mkdir -p "$tmp/moz"
 printf '#!/bin/sh\nCJPEG_LOG=%s CJPEG_VERSION=%s exec %s "$@"\n' \

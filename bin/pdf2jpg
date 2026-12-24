@@ -83,14 +83,34 @@ pnm_dims() {
 # encode SRC DEST QUALITY — with the encoder this run found.  The page
 # is written to a temporary file beside DEST and renamed into place, so
 # a failed encoder or an interrupt never leaves a partial file under
-# DEST's name.
+# DEST's name.  A page there already is treated as a plain write would
+# treat it: a symbolic link is followed, the link kept and the file it
+# points to replaced; a file that cannot be written is refused; one that
+# can keeps its mode.
 encode() {
-    local why dir name
-    dir=${2%/*}
-    name=${2##*/}
+    local why dest dir name link n=0
+    dest=$2
+    while [ -L "$dest" ]; do
+        n=$((n + 1))
+        [ "$n" -le 32 ] || die "$2: too many levels of symbolic links"
+        link=$(readlink -- "$dest") || die "cannot read the link $dest"
+        case $link in
+        /*) dest=$link ;;
+        *) dest=${dest%/*}/$link ;;
+        esac
+    done
+    [ ! -e "$dest" ] || [ -w "$dest" ] || die "$2: not writable"
+    dir=${dest%/*}
+    name=${dest##*/}
     part=$(mktemp "$dir/.$name.XXXXXX") ||
         die "cannot create a temporary file in $dir"
-    chmod "$filemode" "$part"
+    # The encoder truncates the temporary file, so its mode is the one
+    # set here: the existing page's, copied with it, else a new file's.
+    if [ -e "$dest" ]; then
+        cp -p -- "$dest" "$part" || die "cannot copy the mode of $dest"
+    else
+        chmod "$filemode" "$part"
+    fi
     case $encoder in
     magick)
         # magick reads a % in a path, the directory's included, as a
@@ -107,7 +127,7 @@ encode() {
             -sample "$sampling" -outfile "$part" "$1"
         ;;
     esac 2> "$tmp/encode.err" && [ -s "$part" ] &&
-        mv -f -- "$part" "$2" && {
+        mv -f -- "$part" "$dest" && {
             part=
             return 0
         }
