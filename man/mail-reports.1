@@ -7,7 +7,7 @@
 .Sh SYNOPSIS
 .Nm
 .Op Fl c Ar config
-.Cm deliver | replay | status | schema
+.Cm deliver | replay | status | influxdb | schema
 .Nm
 .Fl h
 .Sh DESCRIPTION
@@ -61,6 +61,15 @@ Process the messages still in
 .Pa new/ ,
 those that were spooled while the database was down; for cron.
 .It Cm status
+Report the spool and the database, for a person: the number of
+messages in each directory, with when the oldest one waiting in
+.Pa new/
+was received and when the newest one elsewhere was, in local time,
+then whether the
+database answers the tool's login.
+Exit 1 when it does not, since the mail then waits in
+.Pa new/ .
+.It Cm influxdb
 Print the spool's counts as one line of InfluxDB line protocol,
 measurement
 .Ql mail_reports ,

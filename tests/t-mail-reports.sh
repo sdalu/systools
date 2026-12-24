@@ -1,5 +1,5 @@
 #!/bin/sh
-# mail-reports: deliver, replay, status and schema against a stand-in
+# mail-reports: deliver, replay, status, influxdb and schema against a stand-in
 # mysql2 (tests/mysql2.rb) holding the tool's own schema, with synthetic
 # reports (tests/data/mail-reports: DMARC as zip, gzip and plain XML,
 # DMARCbis, TLS-RPT as gzip and plain JSON) -- the trust placed in the
@@ -358,15 +358,45 @@ check_eq "$(spooled 'done') $(spooled duplicate) $(rows dmarc_report)" "2 0 1" \
 
 trusted dmarc-zip.eml
 trusted unknown.eml
-run mail-reports -c "$conf" status
-check_rc 0 "status: exit 0"
+run mail-reports -c "$conf" influxdb
+check_rc 0 "influxdb: exit 0"
 check_eq "$out" \
     "mail_reports pending=0i,loaded=2i,duplicate=1i,failed=1i,unlisted=1i" \
-    "status: the counts, line protocol"
-rm -rf -- "$spool/failed"
+    "influxdb: the counts, line protocol"
+
+# Two messages waiting, received at known times, one named otherwise and
+# one whose stamp is no date.  The names are UTC; the times shown, local
+# (POSIX TZ CET-1 is UTC+1, with no zoneinfo needed).
+TZ=CET-1
+export TZ
+: > "$spool/new/20120428T101500Z.1.0a0b0c0d"
+: > "$spool/new/20120429T080000Z.2.0a0b0c0d"
+: > "$spool/new/stray"
+: > "$spool/new/20121399T000000Z.4.0a0b0c0d"
+: > "$spool/done/20380101T000000Z.3.0a0b0c0d"
 run mail-reports -c "$conf" status
-check_rc 1 "status, a directory missing: exit 1"
-check_eq "$out" "" "status, a directory missing: prints nothing, not a zero"
+check_rc 0 "status: exit 0, a stamp that is no date passed over"
+check_in "$out" "spool      $spool" "status: the spool named"
+check_in "$out" "pending    4      oldest 2012-04-28 11:15" \
+    "status: the messages waiting, and the oldest received, in local time"
+check_in "$out" "loaded     3      newest 2038-01-01 01:00" \
+    "status: the messages loaded, and the newest received, in local time"
+check_in "$out" "unlisted   1      newest " "status: unlisted, with its newest"
+check_in "$out" "database   answers" "status: the database answers"
+export MYSQL2_STUB_DOWN=1
+run mail-reports -c "$conf" status
+check_rc 1 "status, the database down: exit 1"
+check_in "$out" "database   does not answer: " "status, the database down: said so"
+check_in "$out" "pending    4" "status, the database down: the counts still shown"
+unset MYSQL2_STUB_DOWN TZ
+rm -f -- "$spool/new/"* "$spool/done/20380101T000000Z.3.0a0b0c0d"
+
+rm -rf -- "$spool/failed"
+for command in influxdb status; do
+    run mail-reports -c "$conf" "$command"
+    check_rc 1 "$command, a directory missing: exit 1"
+    check_eq "$out" "" "$command, a directory missing: prints nothing, not a zero"
+done
 
 # --- before the spool write: exit 75 -----------------------------------------
 

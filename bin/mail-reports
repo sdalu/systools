@@ -6,8 +6,9 @@
 #
 # deliver, run by a Postfix pipe(8) service with the message on stdin,
 # writes it to the spool, then loads it; replay loads what the spool
-# still holds in new/; status prints the spool's counts as InfluxDB line
-# protocol; schema prints the SQL that creates the database.
+# still holds in new/; status reports the spool and whether the database
+# answers; influxdb prints the spool's counts as InfluxDB line protocol;
+# schema prints the SQL that creates the database.
 #
 # A report is loaded only when the topmost Authentication-Results field,
 # written by this host's own verifier (authserv_id), shows dkim=pass --
@@ -834,7 +835,8 @@ $op   = OptionParser.new do |op|
     op.separator "    deliver    spool the message on stdin, then load it"
     op.separator "               (the Postfix pipe; exit 75 if not spooled)"
     op.separator "    replay     load the messages still pending in new/"
-    op.separator "    status     the spool's counts, InfluxDB line protocol"
+    op.separator "    status     the spool's counts, and whether the database answers"
+    op.separator "    influxdb   the spool's counts, InfluxDB line protocol"
     op.separator "    schema     print the SQL creating the database"
     op.separator ""
     op.separator "Options:"
@@ -875,14 +877,65 @@ def cmd_replay
     runner.spool.pending.each { run_one(runner, it) }
 end
 
-# A directory that cannot be read prints nothing and fails: a zero would
-# read as "nothing there".
-def cmd_status
-    spool  = MailReports::Spool.new(config.spool)
-    counts = { pending: "new", loaded: "done", duplicate: "duplicate",
-               failed: "failed", unlisted: "unlisted" }
-    fields = counts.map { |key, sub| "#{key}=#{spool.entries(sub).size}i" }
+COUNTED = { pending: "new", loaded: "done", duplicate: "duplicate",
+            failed: "failed", unlisted: "unlisted" }.freeze
+
+# Each spool directory's messages, read before anything is printed: a
+# directory that cannot be read prints nothing and fails, since a zero
+# would read as "nothing there".
+def counted(spool) = COUNTED.transform_values { spool.entries(it) }
+
+def cmd_influxdb
+    fields = counted(MailReports::Spool.new(config.spool))
+             .map { |key, names| "#{key}=#{names.size}i" }
     puts "mail_reports #{fields.join(",")}"
+end
+
+# When a message was received, from the UTC stamp its name begins with;
+# nil for a name the spool did not give.
+def received(name)
+    stamp = name[/\A\d{8}T\d{6}Z/] or return nil
+    Time.strptime(stamp, "%Y%m%dT%H%M%S%z").localtime
+rescue ArgumentError
+    nil
+end
+
+# The oldest message waiting, since one waiting long means the loads are
+# failing; the newest elsewhere, the last thing that happened there.
+def when_received(key, names)
+    times = names.filter_map { received(it) }
+    return "" if times.empty?
+
+    key == :pending ? "  oldest #{stamp(times.min)}" : "  newest #{stamp(times.max)}"
+end
+
+def stamp(time) = time.strftime("%Y-%m-%d %H:%M")
+
+# The database answers when the tool's own login connects to it.
+def database_state
+    require "mysql2"
+    MailReports::Store.new(config)
+    nil
+rescue LoadError
+    "the mysql2 gem is not installed"
+rescue MailReports::Unreachable => e
+    e.message
+end
+
+# Fails when the database does not answer, since the mail then waits in
+# new/ however good the counts look.
+def cmd_status
+    spool = MailReports::Spool.new(config.spool)
+    found = counted(spool)
+    puts format("%-10s %s", "spool", config.spool)
+    found.each do |key, names|
+        puts format("%-10s %-5d%s", key, names.size,
+                    when_received(key, names)).rstrip
+    end
+    problem = database_state
+    puts format("%-10s %s", "database",
+                problem ? "does not answer: #{problem}" : "answers")
+    exit 1 if problem
 end
 
 def cmd_schema = print(SCHEMA)
@@ -895,7 +948,7 @@ begin
     $op.parse!(ARGV, into: $opts)
     command = ARGV.shift or die "missing COMMAND (see -h)", usage
     die "unknown command: #{command}", usage unless
-        %w[deliver replay status schema].include?(command)
+        %w[deliver replay status influxdb schema].include?(command)
     die "#{command} takes no argument", usage unless ARGV.empty?
 
     send(:"cmd_#{command}")
