@@ -37,22 +37,28 @@ module MailReports
 
     DEFAULT_CONFIG = "/usr/local/etc/mail-reports.conf"
     SPOOL_DIRS     = %w[tmp new done duplicate failed unlisted].freeze
-    CONFIG_KEYS    = %w[spool credentials authserv_id allow max_size].freeze
-    REQUIRED_KEYS  = %w[spool credentials authserv_id].freeze
+    CONFIG_KEYS    = %w[spool credentials db_user db_socket authserv_id allow
+                        max_size].freeze
+    REQUIRED_KEYS  = %w[spool authserv_id].freeze
     DEFAULT_MAX    = 20 * 1024 * 1024
     EX_TEMPFAIL    = 75
 
     # The "key = value" configuration; an unknown or repeated key, or a
-    # required one missing, is an error rather than a default.
-    Config = Data.define(:spool, :credentials, :authserv_id, :allow,
-                         :max_size) do
+    # required one missing, is an error rather than a default.  The login
+    # comes from credentials, an option file, from db_user and db_socket,
+    # or from both, the db_ keys then overriding the file's.
+    Config = Data.define(:spool, :credentials, :db_user, :db_socket,
+                         :authserv_id, :allow, :max_size) do
         def self.load(path)
             pairs   = parse(File.read(path), path)
             missing = REQUIRED_KEYS - pairs.keys
             raise Error, "#{path}: no #{missing.join(", ")}" if missing.any?
+            raise Error, "#{path}: no credentials or db_user" unless
+                pairs.key?("credentials") || pairs.key?("db_user")
 
             new(spool: pairs["spool"],
-                credentials: readable(pairs["credentials"]),
+                credentials: pairs["credentials"]&.then { readable(it) },
+                db_user: pairs["db_user"], db_socket: pairs["db_socket"],
                 authserv_id: pairs["authserv_id"].downcase,
                 allow: allow(pairs["allow"]),
                 max_size: size(pairs.fetch("max_size", DEFAULT_MAX.to_s)))
@@ -535,13 +541,20 @@ module MailReports
     # The database, through prepared statements alone: every value a
     # report carries is bound, never written into the SQL.
     class Store
-        def initialize(credentials)
-            @client = Mysql2::Client.new(default_file: credentials,
-                                         default_group: "client",
+        def initialize(config)
+            @client = Mysql2::Client.new(**Store.login(config),
                                          encoding: "utf8mb4")
             @statements = {}
         rescue Mysql2::Error => e
             raise Unreachable, e.message
+        end
+
+        # The options given alone: one passed as nil would hide the
+        # option file's value.
+        def self.login(config)
+            file = config.credentials
+            { default_file: file, default_group: file && "client",
+              username: config.db_user, socket: config.db_socket }.compact
         end
 
         # The client's codes for a server not reached or lost mid-query:
@@ -710,7 +723,7 @@ module MailReports
             raise @down if @down
 
             require "mysql2"
-            @store ||= Store.new(@config.credentials)
+            @store ||= Store.new(@config)
         rescue Unreachable => e
             @down = e
             raise Unreachable, "database unreachable: #{e.message}"

@@ -179,7 +179,25 @@ A
 .Xr mysql 1
 option file whose
 .Ql [client]
-group holds the login (user, password, socket); required.
+group holds the login (user, password, socket), for a login with a
+password, kept apart in a file only its user reads.
+.It Cm db_user
+The database user, for a login without a password, such as one
+through MariaDB's
+.Ql unix_socket
+plugin, which names the system user running the tool.
+.It Cm db_socket
+The server's socket; the client library's own by default.
+.Pp
+Either
+.Cm credentials
+or
+.Cm db_user
+is required; given both,
+.Cm db_user
+and
+.Cm db_socket
+override the file's values.
 .It Cm authserv_id
 The authserv-id of this host's own
 .Ql Authentication-Results
@@ -215,15 +233,17 @@ reached through
 .Va transport_maps ,
 run as an unprivileged user of its own:
 .Bd -literal -offset indent
-mailreports unix - n n - 4 pipe
-  user=mailreports size=10485760
+mail-reports unix - n n - 4 pipe
+  user=mail-reports size=10485760
   argv=/usr/local/bin/mail-reports deliver
 .Ed
 .Pp
-A configuration:
+A configuration, its login through
+.Ql unix_socket :
 .Bd -literal -offset indent
 spool = /var/spool/mail-reports
-credentials = /usr/local/etc/mail-reports.my.cnf
+db_user = mail-reports
+db_socket = /var/run/mysql/mysql.sock
 authserv_id = mx.example.com
 allow = google.com example.net
 .Ed

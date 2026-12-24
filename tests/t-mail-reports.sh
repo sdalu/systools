@@ -407,15 +407,48 @@ check_rc 2 "an unknown command: exit 2"
 config 'max_size = 0'
 run mail-reports -c "$conf" replay
 check_in "$err" "max_size: not a positive number" "configuration: max_size checked"
+printf 'spool = %s\ncredentials = %s\n' "$spool" "$tmp/my.cnf" > "$conf"
+run mail-reports -c "$conf" replay
+check_in "$err" "no authserv_id" "configuration: a required key missing, named"
 printf 'spool = %s\nauthserv_id = x\n' "$spool" > "$conf"
 run mail-reports -c "$conf" replay
-check_in "$err" "no credentials" "configuration: a required key missing, named"
+check_rc 1 "configuration: no login at all, exit 1"
+check_in "$err" "no credentials or db_user" \
+    "configuration: no login at all, refused"
 config "credentials = $tmp/my.cnf"
 run mail-reports -c "$conf" replay
 check_in "$err" "credentials given twice" "configuration: a key twice, refused"
 config 'allow ='
 run mail-reports -c "$conf" replay
 check_in "$err" "not key = value" "configuration: an empty value, refused"
+
+# --- the login in the configuration ----------------------------------------
+
+# A unix_socket login has no password, so no option file: db_user alone.
+fresh
+{
+    printf 'spool = %s\nauthserv_id = %s\n' "$spool" "$authserv"
+    printf 'db_user = mail-reports\ndb_socket = %s\n' "$tmp/mysql.sock"
+} > "$conf"
+trusted dmarc-zip.eml
+check_rc 0 "db_user: deliver with no option file, exit 0"
+check_eq "$(spooled 'done') $(rows dmarc_report)" "1 1" "db_user: the report loaded"
+log=$(cat "$MYSQL2_STUB_DB.log")
+check_in "$log" 'username: "mail-reports"' "db_user: the user given to the client"
+check_in "$log" "socket: \"$tmp/mysql.sock\"" "db_user: db_socket given to the client"
+check_in "$log" "connect default_file= default_group= " \
+    "db_user: no option file, no group"
+
+# Both: the file still read, the db_ keys passed to override it.
+fresh
+config 'db_user = mail-reports'
+trusted dmarc-zip.eml
+check_eq "$(spooled 'done')" "1" "credentials and db_user: the report loaded"
+log=$(cat "$MYSQL2_STUB_DB.log")
+check_in "$log" "default_file=$tmp/my.cnf default_group=client" \
+    "credentials and db_user: the file read"
+check_in "$log" 'username: "mail-reports"' "credentials and db_user: the user given"
+check_not_in "$log" "socket:" "credentials and db_user: no socket unless named"
 
 # --- real reports, when given -------------------------------------------------
 
