@@ -1,0 +1,35 @@
+From: dmarc@example.org
+To: dmarc-reports@example.com
+Subject: Malformed
+Date: Sat, 28 Apr 2012 12:00:00 +0000
+Message-ID: <4273655895150096756@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_boundary_4273655895150096756"
+
+--=_boundary_4273655895150096756
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 7bit
+
+This is an aggregate report from example.org.
+
+--=_boundary_4273655895150096756
+Content-Type: text/xml; name="bad.xml"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="bad.xml"
+
+PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiID8+CjxmZWVk
+YmFjaz4KICA8cmVwb3J0X21ldGFkYXRhPgogICAgPG9yZ19uYW1lPmV4YW1w
+bGUub3JnPC9vcmdfbmFtZT4KICAgIDxlbWFpbD5ub3JlcGx5LWRtYXJjLXN1
+cHBvcnRAZXhhbXBsZS5vcmc8L2VtYWlsPgogICAgPGV4dHJhX2NvbnRhY3Rf
+aW5mbz5odHRwOi8vZXhhbXBsZS5vcmcvZG1hcmMvc3VwcG9ydDwvZXh0cmFf
+Y29udGFjdF9pbmZvPgogICAgPHJlcG9ydF9pZD5iYWQtMDAwMTwvcmVwb3J0
+X2lkPgogICAgPGRhdGVfcmFuZ2U+CiAgICAgIDxiZWdpbj4xMzM1NTcxMjAw
+PC9iZWdpbj4KICAgICAgPGVuZD4xMzM1NjU3NTk5PC9lbmQ+CiAgICA8L2Rh
+dGVfcmFuZ2U+CiAgPC9yZXBvcnRfbWV0YWRhdGE+CiAgPHBvbGljeV9wdWJs
+aXNoZWQ+CiAgICA8ZG9tYWluPmV4YW1wbGUuY29tPC9kb21haW4+CiAgICA8
+YWRraW0+cjwvYWRraW0+CiAgICA8YXNwZj5yPC9hc3BmPgogICAgPHA+bm9u
+ZTwvcD4KICAgIDxzcD5ub25lPC9zcD4KICAgIDxwY3Q+MTAwPC9wY3Q+CiAg
+PC9wb2xpY3lfcHVibGlzaGVkPgo8cmVjb3JkPgogIDxyb3c+CiAgICA8c291
+cmNlX2lwPjE5Mi4wLjIu
+
+--=_boundary_4273655895150096756--

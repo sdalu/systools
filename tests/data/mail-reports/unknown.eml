@@ -1,0 +1,22 @@
+From: dmarc@example.org
+To: dmarc-reports@example.com
+Subject: Unknown attachment
+Date: Sat, 28 Apr 2012 12:00:00 +0000
+Message-ID: <502017084546184550@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_boundary_502017084546184550"
+
+--=_boundary_502017084546184550
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 7bit
+
+This is an aggregate report from example.org.
+
+--=_boundary_502017084546184550
+Content-Type: application/pdf; name="report.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="report.pdf"
+
+JVBERi0xLjQKJeLjz9MKMSAwIG9iago8PD4+CmVuZG9iago=
+
+--=_boundary_502017084546184550--

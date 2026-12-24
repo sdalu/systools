@@ -1,0 +1,3 @@
+#!/bin/sh
+# logger: appends its arguments, one line, to $LOGGER_LOG.
+printf '%s\n' "$*" >> "${LOGGER_LOG:-/dev/null}"

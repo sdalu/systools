@@ -1,0 +1,35 @@
+From: noreply-smtp-tls-reporting@example.net
+To: dmarc-reports@example.com
+Subject: Report Domain: example.com Submitter: example.net Report-ID: <5065427c-23d3-47ca-b6e0-946ea0e8c4be>
+Date: Sat, 28 Apr 2012 12:00:00 +0000
+Message-ID: <3803560997149921348@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_boundary_3803560997149921348"
+
+--=_boundary_3803560997149921348
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 7bit
+
+This is an aggregate report from example.org.
+
+--=_boundary_3803560997149921348
+Content-Type: application/tlsrpt+gzip; name="example.net!example.com!1459468800!1459555199!001.json.gz"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="example.net!example.com!1459468800!1459555199!001.json.gz"
+
+H4sIALoDLWsCA51UXWvbMBR9z68w3tuIXNlO3MQwtrGa7WF0pSkj6yhGkW5S
+MdsykhzSlfz3Sf5InaSjacEgWffcj3N0dR8HjuMKuSIF/0s0FwUqSA5u7LjJ
+huRlBs4laHdoUYxoQJIUK2t+NCfmTGkiNbIWzRu3APsRwiOE/RuM4/q7rf0N
+Ggr2P2wQxuOp+W5dA93W+agoNKEa8WIpLFpphSSUQmperD5BU55XdOU1JsSZ
+xY5xNB4F5xQFIQvR6JwStIgAo+koAoJhQkcLaNxKkXHKQRmv33WVDbPO8rDj
+2jtD+qGEtqSWW9+qtDQV7gK2xjVIZfSNndnNbO333IwtFwxiR4Oy1A5Mm9h5
+7+WEZ15HmYr8AEM2KVmZCJNohLG7M90d18aECVXY2p+PZvKhe6H0YfXPlPCU
+pt1tuzCuqvKcyAPttNAkQ6qiFJRaVmZrVttxVFSFTTgOg2h4iF+atJWEI3CI
+w6O0HZaBNju1x+Gxz0aCqjK9u0YKpqeWnNoGh03JJbB9gZXpXHMzKNcE8bJp
+XezHbDGJyYIy0+N+EMcHlyqBAl/Xbo2m3cvKN/4LF2qJADvi7GO8Q22HJ1Gr
+H6jOFCqENtqX9o28gV34GnbBC+yeXJts/jTwsBd44+gkFUxxezDCGLeTyzSL
+HRUyr+eYDXyvdanis7NmNCivNzPas9R6fOTsw97AeDdrVbsUerbT7LXSr0nG
+WTNT28Z8SfZOiCg4UbDJyXeCFoT+qcq39V14BLKvTAJRNYjVOeZjPE1/psn1
+dXp1/WP+K736fPMt/Z5cfjVLMv+SJBfJRU/EQX942L+7wXbwD7W70HWPBgAA
+
+--=_boundary_3803560997149921348--

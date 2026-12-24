@@ -1,0 +1,52 @@
+From: dmarc@example.org
+To: dmarc-reports@example.com
+Subject: Two entries
+Date: Sat, 28 Apr 2012 12:00:00 +0000
+Message-ID: <4395920189115664886@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="=_boundary_4395920189115664886"
+
+--=_boundary_4395920189115664886
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 7bit
+
+This is an aggregate report from example.org.
+
+--=_boundary_4395920189115664886
+Content-Type: application/zip; name="two.zip"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="two.zip"
+
+UEsDBC0AAAAIAI1kmF1GFCIv//////////8FABQAYS54bWwBABAA6QYAAAAA
+AAAbAgAAAAAAAM1VwXKbMBC95ys8vtsypDSxR1F66he0Z0aWFlsTkDSScJ1+
+fRckMMTppO340JOlt7tvdx8PTJ/PTb04gfPK6Kdltt4sF6CFkUofnpbfv31d
+PS4Xz+yOVgByz8ULu1ssqANrXCgbCFzywDsMUeMOpeYNMDjzxtawRoCSEY1J
+0HBVM22Qon5dyYY7sfKt7fi+zOpiYio6B8dLYXTgIpRKV4YdQ7A7QiYlpCcj
+iQwJrosiW5peSfZT2XzFKbkgMQOXgtJxfUhTI7SHg9Isu78viocs32woicgQ
+By376OfiodhusbseyMicbew2VY9aUyvxWtp2Xyt/hHEQgyroUVBhGqSLWEzg
+8kU1zFESDwn0tuqx7jdCFiXXQIlNdz8AfkCsCCzr9uoO/ZzXM6F0wjgZPWB+
+DFymdQJKZVm2zdebdb7efkLiEY1ZwrQ6sJySeEhNYws48bpFleQop1TeGq8C
+ujINOkXGrG7nCn2C4XH9fruKWe59t96gAHmvFz6MuAZVEnRQlcI3IRUcgUtw
+ZeVMM38A00DP8aaW8jYcSwe+rcNANhvvo6fae7SrTrulyxA7tg3XiZ/hONPr
+YLmLGUYF/qpxVG9OmpjQV7P9urToio/sga9NtpP7x90uL35nkOL2Bom73N4g
+oE9QGwtlMPNP3jTwJvXaTfPQf2A9DzWIYBzzGcozXP7AH/9uOi9QANZ0a2HL
+/nITP5LLv9YvUEsDBC0AAAAIAI1kmF0j4Alw//////////8FABQAYi54bWwB
+ABAA6QYAAAAAAAAcAgAAAAAAAM1VwXKbMBC95ys8vtsypDSxR1F66he0Z0aW
+FlsTkDSScJ1+fRckMMTppO340JOlt7tvdx8PTJ/PTb04gfPK6Kdltt4sF6CF
+kUofnpbfv31dPS4Xz+yOVgByz8ULu1ssqANrXCgbCFzywDsMUeMOpeYNMDjz
+xtawRoCSEY1J0HBVM22Qon5dyYY7sfKt7fi+zOpiYio6B8dLYXTgIpRKV4Yd
+Q7A7QiYlpCcjiQwJrosiW5peSfZT2Xy1p+SCxAxcCkrH9SFNjdAeDkqz7P6+
+KB6yfLOhJCJDHLTso5+Lh2K7xe56ICNztrHbVD1qTa3Ea2nbfa38EcZBDKqg
+R0GFaZAuYjGByxfVMEdJPCTQ26rHut8IWZRcAyU23f0A+AGxIrCs26s79HNe
+z4TSCeNk9ID5MXCZ1gkolWXZNl9v1vl6+wmJRzRmCdPqwHJK4iE1jS3gxOsW
+VZKjnFJ5a7wK6Mo06BQZs7qdK/QJhsf1++0qZrn33XqDAuS9Xvgw4hpUSdBB
+VQrfhFRwBC7BlZUzzfwBTAM9x5tayttwLB34tg4D2Wy8j55q79GuOu2WLkPs
+2DZcJ36G40yvg+UuZhgV+KvGUb05aWJCX83269KiKz6yB7422U7uH3e7vPid
+QYrbGyTucnuDgD5BbSyUwcw/edPAm9RrN81D/4H1PNQggnHMZyjPcPkDf/y7
+6bxAAVjTrYUt+8tN/Egu/1q/AFBLAQI0Ay0AAAAIAI1kmF1GFCIv////////
+//8FABQAAAAAAAEAAACkgQAAAABhLnhtbAEAEADpBgAAAAAAABsCAAAAAAAA
+UEsBAjQDLQAAAAgAjWSYXSPgCXD//////////wUAFAAAAAAAAQAAAKSBUgIA
+AGIueG1sAQAQAOkGAAAAAAAAHAIAAAAAAABQSwUGAAAAAAIAAgCOAAAApQQA
+AAAA
+
+--=_boundary_4395920189115664886--

@@ -27,7 +27,7 @@ for tool in zfs curl ip route ssh uname nice idprio chrt ionice gs \
     ffprobe espeak-ng picom pgrep pkill glxinfo maim xdotool xclip \
     notify-send rofi vorbiscomment iw wpa_cli uci ubus jsonfilter wifi \
     piper fetch arp claude tmux term-title scp su id date pw useradd \
-    getent chown postqueue jq pdfinfo setpriv ls; do
+    getent chown postqueue jq pdfinfo setpriv ls logger; do
     if [ "$(command -v "$tool")" != "$fakes/$tool" ]; then
         printf 'Bail out: %s does not resolve to tests/fake/%s\n' \
             "$tool" "$tool"
@@ -76,6 +76,17 @@ fail() {
 ruby_ready() {
     ruby -rnokogiri -e 'exit(RUBY_VERSION >= "3.4" ? 0 : 1)' \
         > /dev/null 2>&1
+}
+
+# ruby_has LIBRARY... — this host has Ruby 3.4 or later, able to require
+# every LIBRARY; a Ruby tool's tests skip themselves without it.
+ruby_has() {
+    local lib
+    for lib; do
+        set -- "$@" "-r$lib"
+        shift
+    done
+    ruby "$@" -e 'exit(RUBY_VERSION >= "3.4" ? 0 : 1)' > /dev/null 2>&1
 }
 
 # dav_server ROOT — serve ROOT with tests/dav-server.rb on 127.0.0.1;

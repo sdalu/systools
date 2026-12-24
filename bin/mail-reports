@@ -1,0 +1,893 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# mail-reports -- store the DMARC aggregate (RFC 7489) and TLS-RPT
+# (RFC 8460) reports that mail brings into MariaDB.
+#
+# deliver, run by a Postfix pipe(8) service with the message on stdin,
+# writes it to the spool, then loads it; replay loads what the spool
+# still holds in new/; status prints the spool's counts as InfluxDB line
+# protocol; schema prints the SQL that creates the database.
+#
+# A report is loaded only when the topmost Authentication-Results field,
+# written by this host's own verifier (authserv_id), shows dkim=pass --
+# from a listed reporter domain when the configuration has an allow list.
+#
+# deliver exits 75 (EX_TEMPFAIL: Postfix keeps the mail queued) when the
+# message could not be spooled, and 0 once it is, whatever becomes of
+# it: any other status would bounce the report to its sender.
+
+require "fileutils"
+require "ipaddr"
+require "json"
+require "optparse"
+require "securerandom"
+require "stringio"
+require "time"
+require "zlib"
+
+module MailReports
+    class Error < StandardError; end
+
+    # The message is refused: it goes to failed/, the reason logged.
+    class Refusal < Error; end
+
+    # The database cannot be reached: the message stays in new/.
+    class Unreachable < Error; end
+
+    DEFAULT_CONFIG = "/usr/local/etc/mail-reports.conf"
+    SPOOL_DIRS     = %w[tmp new done duplicate failed unlisted].freeze
+    CONFIG_KEYS    = %w[spool credentials authserv_id allow max_size].freeze
+    REQUIRED_KEYS  = %w[spool credentials authserv_id].freeze
+    DEFAULT_MAX    = 20 * 1024 * 1024
+    EX_TEMPFAIL    = 75
+
+    # The "key = value" configuration; an unknown or repeated key, or a
+    # required one missing, is an error rather than a default.
+    Config = Data.define(:spool, :credentials, :authserv_id, :allow,
+                         :max_size) do
+        def self.load(path)
+            pairs   = parse(File.read(path), path)
+            missing = REQUIRED_KEYS - pairs.keys
+            raise Error, "#{path}: no #{missing.join(", ")}" if missing.any?
+
+            new(spool: pairs["spool"],
+                credentials: readable(pairs["credentials"]),
+                authserv_id: pairs["authserv_id"].downcase,
+                allow: allow(pairs["allow"]),
+                max_size: size(pairs.fetch("max_size", DEFAULT_MAX.to_s)))
+        rescue SystemCallError => e
+            raise Error, "#{path}: #{e.message}"
+        end
+
+        def self.parse(text, path)
+            text.each_line.with_index(1).with_object({}) do |(line, n), pairs|
+                line = line.strip
+                next if line.empty? || line.start_with?("#")
+
+                key, value = line.split(/\s*=\s*/, 2)
+                problem = problem(key, value, pairs)
+                raise Error, "#{path}:#{n}: #{problem}" if problem
+
+                pairs[key] = value
+            end
+        end
+
+        def self.problem(key, value, pairs)
+            if value.to_s.empty? then "not key = value"
+            elsif !CONFIG_KEYS.include?(key) then "unknown key #{key}"
+            elsif pairs.key?(key) then "#{key} given twice"
+            end
+        end
+
+        def self.readable(path)
+            return path if File.file?(path) && File.readable?(path)
+
+            raise Error, "credentials: cannot read #{path}"
+        end
+
+        def self.allow(value) = value&.split&.map { it.downcase.chomp(".") }
+
+        def self.size(value)
+            n = Integer(value, 10, exception: false)
+            return n if n&.positive?
+
+            raise Error, "max_size: not a positive number of bytes: #{value}"
+        end
+    end
+
+    # The spool: tmp/ while a message is written, new/ until it is
+    # processed, then done/, duplicate/, failed/ or unlisted/.
+    class Spool
+        def initialize(root)
+            @root = root
+        end
+
+        def dir(sub) = File.join(@root, sub)
+
+        def prepare
+            SPOOL_DIRS.each do |sub|
+                Dir.mkdir(dir(sub), 0o750)
+            rescue Errno::EEXIST
+                next
+            end
+        end
+
+        # The message on io, written whole to tmp/ and only then renamed
+        # into new/, so new/ never holds a partial message.
+        def receive(io)
+            name = unique_name
+            temp = File.join(dir("tmp"), name)
+            write_whole(temp, io)
+            File.rename(temp, File.join(dir("new"), name))
+            name
+        rescue SystemCallError, IOError
+            FileUtils.rm_f(temp) if temp
+            raise
+        end
+
+        def write_whole(path, io)
+            mode = File::WRONLY | File::CREAT | File::EXCL
+            File.open(path, mode, 0o600) do |file|
+                IO.copy_stream(io, file)
+                file.fsync
+            end
+        end
+
+        def unique_name
+            stamp = Time.now.utc.strftime("%Y%m%dT%H%M%SZ")
+            "#{stamp}.#{Process.pid}.#{SecureRandom.hex(4)}"
+        end
+
+        def entries(sub) = Dir.children(dir(sub)).reject { it.start_with?(".") }
+
+        def pending = entries("new").sort
+
+        # Yields the message's bytes while this process holds its lock and
+        # it is still in new/; does nothing when another run holds it, or
+        # has already moved it on.
+        def claim(name)
+            path = File.join(dir("new"), name)
+            file = open_new(path) or return
+            begin
+                yield file.read if locked?(file, path)
+            ensure
+                file.close
+            end
+        end
+
+        def open_new(path)
+            File.open(path, "rb")
+        rescue Errno::ENOENT
+            nil
+        end
+
+        # A run that opened the file before another moved it on would
+        # otherwise lock, and load again, a message already settled.
+        def locked?(file, path)
+            return false unless file.flock(File::LOCK_EX | File::LOCK_NB)
+
+            File.stat(path).ino == file.stat.ino
+        rescue Errno::ENOENT
+            false
+        end
+
+        def move(name, sub)
+            File.rename(File.join(dir("new"), name), File.join(dir(sub), name))
+        end
+    end
+
+    # The verdict of this host's own verifier, read from the topmost
+    # Authentication-Results field alone, and only from above the first
+    # Received field: the verifier adds its field above the Received this
+    # host's server wrote, and adds none to a message it saw no signature
+    # on, so anything lower, or another server's, may be the sender's.
+    module Trust
+        FIELD    = /\AAuthentication-Results[ \t]*:/i
+        RECEIVED = /\AReceived[ \t]*:/i
+
+        # nil when the message is trusted, else why it is not.
+        def self.refusal(raw, config)
+            value = topmost(raw) or
+                return "no Authentication-Results above the first Received"
+            id, results = results(value)
+            return "topmost Authentication-Results not from authserv_id" if
+                id != config.authserv_id
+
+            domains = results.select { it[0] == "dkim" && it[1] == "pass" }
+                             .map { it[2].to_s.downcase.chomp(".") }
+            return "no dkim=pass" if domains.empty?
+            return if config.allow.nil? || domains.any? { listed?(it, config) }
+
+            "no dkim=pass from a listed domain"
+        end
+
+        # A subdomain counts on a label boundary only: evilexample.com is
+        # not under example.com.
+        def self.listed?(domain, config)
+            config.allow.any? { domain == it || domain.end_with?(".#{it}") }
+        end
+
+        def self.topmost(raw)
+            head = raw.split(/\r?\n\r?\n/, 2).first.to_s
+            head.gsub(/\r?\n(?=[ \t])/, "").each_line do |line|
+                break if line.match?(RECEIVED)
+                return line.sub(FIELD, "").strip if line.match?(FIELD)
+            end
+            nil
+        end
+
+        # [authserv-id, [[method, result, header.d], ...]]
+        def self.results(value)
+            id, *infos = split(strip_comments(value), ";")
+            [id.to_s.split.first.to_s.downcase, infos.map { resinfo(it) }]
+        end
+
+        def self.resinfo(text)
+            method, *props = text.scan(/(?:"(?:[^"\\]|\\.)*"|[^\s"])+/)
+            name, result = method.to_s.split("=", 2)
+            domain = props.find { it.downcase.start_with?("header.d=") }
+            [name.to_s.downcase, result.to_s.downcase,
+             domain && domain.split("=", 2).last.delete('"')]
+        end
+
+        # The value without its (comments), which may hold a ";".
+        def self.strip_comments(value)
+            depth  = 0
+            quoted = false
+            value.each_char.with_object(+"") do |c, out|
+                quoted = !quoted if c == '"' && depth.zero?
+                depth += 1 if c == "(" && !quoted
+                out << c if depth.zero?
+                depth -= 1 if c == ")" && !quoted && depth.positive?
+            end
+        end
+
+        def self.split(text, sep)
+            text.scan(/(?:"(?:[^"\\]|\\.)*"|[^#{sep}"])+/).map(&:strip)
+        end
+    end
+
+    # The reports a message holds, found by content: every MIME part, or
+    # the body of a single-part message, is a zip, a gzip, a DMARC
+    # <feedback> document or a TLS-RPT object -- or not a report.
+    module Extract
+        ZIP   = "PK\x03\x04".b
+        GZIP  = "\x1f\x8b".b
+        XML   = %r{\A<(?:\?xml|(?:[\w.-]+:)?feedback[\s>/])}n
+        CHUNK = 64 * 1024
+
+        # [[:dmarc, REXML::Element] | [:tlsrpt, Hash], ...]
+        def self.reports(raw, max)
+            leaves(Mail.new(raw)).filter_map { report(it.body.decoded.b, max) }
+        end
+
+        def self.leaves(part)
+            return [part] unless part.multipart?
+
+            part.parts.flat_map { leaves(it) }
+        end
+
+        def self.report(bytes, max)
+            if bytes.start_with?(ZIP)
+                document(unzip(bytes, max))
+            elsif bytes.start_with?(GZIP)
+                document(gunzip(bytes, max))
+            else
+                raise Refusal, "oversize" if bytes.bytesize > max
+
+                document(bytes)
+            end
+        end
+
+        def self.document(bytes)
+            text = bytes.sub(/\A(?:\xEF\xBB\xBF)?\s*/n, "")
+            if text.match?(XML)
+                root = xml(text)
+                [:dmarc, root] if root
+            elsif text.start_with?("{")
+                data = json(text)
+                [:tlsrpt, data] if data
+            end
+        end
+
+        # No DTD, so no entity but the five predefined ones, nothing
+        # fetched, nothing expanded.
+        def self.xml(text)
+            raise Refusal, "XML with a DOCTYPE" if text.match?(/<!DOCTYPE/in)
+
+            root = REXML::Document.new(text).root
+            root if root&.name == "feedback"
+        rescue REXML::ParseException, Encoding::CompatibilityError
+            raise Refusal, "malformed XML"
+        end
+
+        def self.json(text)
+            text = text.dup.force_encoding(Encoding::UTF_8)
+            raise Refusal, "JSON not in UTF-8" unless text.valid_encoding?
+
+            data = JSON.parse(text)
+            data if data.is_a?(Hash) &&
+                    %w[organization-name policies].all? { data.key?(it) }
+        rescue JSON::ParserError
+            raise Refusal, "malformed JSON"
+        end
+
+        # One entry, whose name is never looked at, inflated under the cap.
+        def self.unzip(bytes, max)
+            out = nil
+            Zip::File.open_buffer(StringIO.new(bytes)) do |zip|
+                raise Refusal, "zip of #{zip.size} entries" unless zip.size == 1
+
+                entry = zip.entries.first
+                raise Refusal, "zip bomb" if entry.size > max
+
+                entry.get_input_stream { out = drain(it, max) }
+            end
+            out
+        rescue Zip::Error
+            raise Refusal, "malformed zip"
+        end
+
+        def self.gunzip(bytes, max)
+            gz = Zlib::GzipReader.new(StringIO.new(bytes))
+            drain(gz, max)
+        rescue Zlib::Error
+            raise Refusal, "malformed gzip"
+        ensure
+            gz&.close
+        end
+
+        # Inflated a chunk at a time, refused as soon as it passes max:
+        # a compressed part never sits in memory whole beyond the cap.
+        def self.drain(io, max)
+            out = +"".b
+            while (chunk = io.read(CHUNK))
+                out << chunk
+                raise Refusal, "zip bomb" if out.bytesize > max
+            end
+            out
+        end
+    end
+
+    # Field access on untrusted documents: a missing required field, a
+    # wrong type or an over-long value is a refusal, never a guess.
+    module Fields
+        def self.child(el, name)
+            el&.elements&.find { it.name == name }
+        end
+
+        def self.children(el, name)
+            el ? el.elements.select { it.name == name } : []
+        end
+
+        def self.text(el, name, max = 255)
+            value = child(el, name)&.text&.strip
+            fit(value.nil? || value.empty? ? nil : value, name, max)
+        end
+
+        def self.need(value, name)
+            value.nil? ? raise(Refusal, "report without #{name}") : value
+        end
+
+        def self.fit(value, name, max = 255)
+            return value if value.nil? || value.length <= max
+
+            raise Refusal, "#{name} longer than #{max}"
+        end
+
+        def self.int(value, name)
+            n = value.is_a?(Integer) ? value : Integer(value.to_s, 10)
+            raise ArgumentError if n.negative? || n > 4_294_967_295
+
+            n
+        rescue ArgumentError
+            raise Refusal, "#{name} not a count"
+        end
+
+        def self.epoch(value, name)
+            utc(Time.at(int(value, name)))
+        end
+
+        def self.datetime(value, name)
+            utc(Time.iso8601(need(value, name).to_s))
+        rescue ArgumentError
+            raise Refusal, "#{name} not a date"
+        end
+
+        def self.utc(time) = time.utc.strftime("%F %T")
+
+        def self.ip(value, name)
+            IPAddr.new(need(value, name)).to_s
+        rescue IPAddr::Error
+            raise Refusal, "#{name} not an address"
+        end
+    end
+
+    # A DMARC <feedback> as rows; elements it does not know (DMARCbis's
+    # generator, np's neighbours testing and discovery_method) are passed by.
+    module DMARC
+        F = Fields
+
+        def self.parse(root)
+            meta   = F.child(root, "report_metadata")
+            policy = F.child(root, "policy_published")
+            report_row(meta, policy).merge(
+                records: F.children(root, "record").map { record(it) }
+            )
+        end
+
+        def self.report_row(meta, policy)
+            range = F.child(meta, "date_range")
+            { org_name: F.need(F.text(meta, "org_name"), "org_name"),
+              email: F.text(meta, "email"),
+              report_id: F.need(F.text(meta, "report_id"), "report_id"),
+              date_begin: F.epoch(F.text(range, "begin"), "begin"),
+              date_end: F.epoch(F.text(range, "end"), "end"),
+              policy_domain: F.need(F.text(policy, "domain", 253), "domain"),
+              **policy_row(policy) }
+        end
+
+        def self.policy_row(policy)
+            pct = F.text(policy, "pct")
+            { policy_p: F.text(policy, "p", 16),
+              policy_sp: F.text(policy, "sp", 16),
+              policy_np: F.text(policy, "np", 16),
+              policy_adkim: F.text(policy, "adkim", 1),
+              policy_aspf: F.text(policy, "aspf", 1),
+              policy_pct: pct && F.int(pct, "pct") }
+        end
+
+        def self.record(el)
+            row       = F.child(el, "row")
+            evaluated = F.child(row, "policy_evaluated")
+            ids       = F.child(el, "identifiers")
+            { source_ip: F.ip(F.text(row, "source_ip"), "source_ip"),
+              count: F.int(F.need(F.text(row, "count"), "count"), "count"),
+              disposition: F.text(evaluated, "disposition", 16),
+              dkim: F.text(evaluated, "dkim", 16),
+              spf: F.text(evaluated, "spf", 16),
+              header_from: F.text(ids, "header_from", 253),
+              envelope_from: F.text(ids, "envelope_from", 253),
+              envelope_to: F.text(ids, "envelope_to", 253),
+              auth_results: auth_results(F.child(el, "auth_results")) }
+        end
+
+        def self.auth_results(auth)
+            JSON.generate(%w[dkim spf].to_h do |method|
+                [method, F.children(auth, method).map { leaf_fields(it) }]
+            end)
+        end
+
+        def self.leaf_fields(el)
+            el.elements.to_h { [it.name, it.text.to_s.strip] }
+        end
+    end
+
+    # An RFC 8460 report object as rows.
+    module TLSRPT
+        F = Fields
+
+        def self.parse(data)
+            range = hash(data["date-range"], "date-range")
+            { organization_name: string(data, "organization-name"),
+              report_id: string(data, "report-id"),
+              contact_info: string(data, "contact-info", required: false),
+              date_begin: F.datetime(range["start-datetime"], "start-datetime"),
+              date_end: F.datetime(range["end-datetime"], "end-datetime"),
+              policies: list(data["policies"], "policies").map { policy(it) } }
+        end
+
+        def self.policy(item)
+            item    = hash(item, "policy")
+            policy  = hash(item["policy"], "policy")
+            summary = hash(item["summary"], "summary")
+            { policy_type: string(policy, "policy-type", max: 16),
+              policy_domain: string(policy, "policy-domain", max: 253),
+              mx_host: JSON.generate(list(policy["mx-host"] || [], "mx-host")),
+              successful: count(summary, "total-successful-session-count"),
+              failed: count(summary, "total-failure-session-count"),
+              failures: failures(item) }
+        end
+
+        def self.failures(item)
+            list(item["failure-details"] || [], "failure-details")
+                .map { failure(hash(it, "failure-details")) }
+        end
+
+        def self.failure(item)
+            { result_type: string(item, "result-type", max: 64),
+              failed_session_count: count(item, "failed-session-count"),
+              **%w[sending-mta-ip receiving-ip].to_h { address(item, it) },
+              **%w[receiving-mx-hostname receiving-mx-helo failure-reason-code]
+                  .to_h { [column(it), string(item, it, required: false)] },
+              additional_information:
+                  string(item, "additional-information", required: false,
+                                                         max: 1024) }
+        end
+
+        def self.address(item, key)
+            value = item[key]
+            [column(key), value.nil? ? nil : F.ip(string(item, key), key)]
+        end
+
+        def self.column(key) = key.tr("-", "_").to_sym
+
+        def self.string(data, key, required: true, max: 255)
+            value = data[key]
+            return F.need(value, key) if value.nil? && required
+            return F.fit(value, key, max) if value.nil? || value.is_a?(String)
+
+            raise Refusal, "#{key} not a string"
+        end
+
+        def self.count(data, key) = F.int(F.need(data[key], key), key)
+
+        def self.hash(value, key)
+            value.is_a?(Hash) ? value : raise(Refusal, "#{key} not an object")
+        end
+
+        def self.list(value, key)
+            value.is_a?(Array) ? value : raise(Refusal, "#{key} not a list")
+        end
+    end
+
+    # The database, through prepared statements alone: every value a
+    # report carries is bound, never written into the SQL.
+    class Store
+        def initialize(credentials)
+            @client = Mysql2::Client.new(default_file: credentials,
+                                         default_group: "client",
+                                         encoding: "utf8mb4")
+            @statements = {}
+        rescue Mysql2::Error => e
+            raise Unreachable, e.message
+        end
+
+        # The client's codes for a server not reached or lost mid-query:
+        # the message is not at fault, so it waits in new/ for a replay.
+        LOST = [2002, 2003, 2006, 2013].freeze
+
+        # :loaded, or :duplicate when the report is there already; one
+        # transaction, so a report is stored whole or not at all.
+        def load(kind, report, message)
+            @client.query("START TRANSACTION")
+            outcome = send(kind, report, message)
+            @client.query(outcome == :loaded ? "COMMIT" : "ROLLBACK")
+            outcome
+        rescue Mysql2::Error => e
+            rollback
+            raise Unreachable, e.message if LOST.include?(e.error_number)
+
+            raise
+        rescue StandardError
+            rollback
+            raise
+        end
+
+        def rollback
+            @client.query("ROLLBACK")
+        rescue StandardError
+            nil
+        end
+
+        def dmarc(report, message)
+            records = report[:records]
+            id = report_row("dmarc_report",
+                            report.except(:records).merge(message:))
+            return :duplicate unless id
+
+            records.each { insert("dmarc_record", { report_ref: id, **it }) }
+            :loaded
+        end
+
+        def tlsrpt(report, message)
+            policies = report[:policies]
+            id = report_row("tlsrpt_report",
+                            report.except(:policies).merge(message:))
+            return :duplicate unless id
+
+            policies.each { tlsrpt_policy(id, it) }
+            :loaded
+        end
+
+        def tlsrpt_policy(id, policy)
+            _, ref = insert("tlsrpt_policy",
+                            { report_ref: id, **policy.except(:failures) })
+            policy[:failures].each do |failure|
+                insert("tlsrpt_failure", { policy_ref: ref, **failure })
+            end
+        end
+
+        # The new report's id, or nil when its unique key is taken.
+        def report_row(table, row)
+            rows, id = insert(table, row, ignore: true)
+            id if rows.positive?
+        end
+
+        def insert(table, row, ignore: false)
+            sql = "INSERT #{"IGNORE " if ignore}INTO mailreports.#{table} " \
+                  "(#{row.keys.join(", ")}) " \
+                  "VALUES (#{(["?"] * row.size).join(", ")})"
+            statement = @statements[sql] ||= @client.prepare(sql)
+            statement.execute(*row.values)
+            [statement.affected_rows, statement.last_id]
+        end
+    end
+
+    # One line to syslog, mail facility, per message processed: its spool
+    # name, the outcome, and the reporters and report ids when known.
+    module Log
+        def self.say(level, message)
+            system("logger", "-p", "mail.#{level}", "-t", "mail-reports",
+                   message, exception: false)
+        end
+
+        def self.reports(reports)
+            return "" if reports.nil? || reports.empty?
+
+            labels = reports.map do |kind, row|
+                org = row[:org_name] || row[:organization_name]
+                "#{kind} from #{clean(org)} id #{clean(row[:report_id])}"
+            end
+            ": #{labels.join("; ")}"
+        end
+
+        # A reporter's value as a log word: quoted, no control character,
+        # no quote of its own, cut short.
+        def self.clean(value)
+            "\"#{value.to_s.scrub("?").gsub(/[[:cntrl:]"]/, "?")[0, 100]}\""
+        end
+    end
+
+    # What becomes of each message: trust, then extraction, then the
+    # database, and the spool directory it ends in.
+    class Runner
+        OUTCOMES = { "done" => "loaded" }.freeze
+
+        def initialize(config)
+            @config = config
+            @spool  = Spool.new(config.spool)
+            @store  = nil
+            @down   = nil
+        end
+
+        attr_reader :spool
+
+        def process(name)
+            @spool.claim(name) { settle(name, it) }
+        end
+
+        def settle(name, raw)
+            reports = nil
+            require_gems
+            reason = Trust.refusal(raw, @config)
+            return finish(name, "unlisted", reason) if reason
+
+            reports = parse(raw)
+            finish(name, load_all(name, reports), nil, reports)
+        rescue Unreachable, LoadError => e
+            Log.say("err", "#{name}: left in new/: #{e.message}")
+        rescue StandardError => e
+            finish(name, "failed", failure(e), reports)
+        end
+
+        def require_gems
+            require "mail"
+            require "rexml/document"
+            require "zip"
+        end
+
+        def parse(raw)
+            found = Extract.reports(raw, @config.max_size)
+            raise Refusal, "unknown attachment" if found.empty?
+
+            found.map do |kind, document|
+                [kind, (kind == :dmarc ? DMARC : TLSRPT).parse(document)]
+            end
+        end
+
+        # A connection lost mid-replay is not tried again for the messages
+        # after this one: they wait in new/ as this one does.
+        def load_all(name, reports)
+            outcomes = reports.map { |kind, row| store.load(kind, row, name) }
+            outcomes.all?(:duplicate) ? "duplicate" : "done"
+        rescue Unreachable => e
+            @down = e
+            raise
+        end
+
+        def failure(error)
+            return error.message if error.is_a?(Refusal)
+
+            "#{error.class}: #{error.message}"[0, 200]
+        end
+
+        # Connected once, on the first report to load: a message refused
+        # or unlisted needs no database.  Once it is found unreachable,
+        # the other messages of a replay are not tried against it again.
+        def store
+            raise @down if @down
+
+            require "mysql2"
+            @store ||= Store.new(@config.credentials)
+        rescue Unreachable => e
+            @down = e
+            raise Unreachable, "database unreachable: #{e.message}"
+        end
+
+        def finish(name, sub, reason, reports = nil)
+            @spool.move(name, sub)
+            outcome = OUTCOMES.fetch(sub, sub)
+            line = "#{name}: #{outcome}#{": #{reason}" if reason}" \
+                   "#{Log.reports(reports)}"
+            Log.say(sub == "failed" ? "err" : "info", line)
+        end
+    end
+end
+
+SCHEMA = <<~SQL
+    -- mail-reports: the database its reports are stored in.
+    --
+    -- The tool's login inserts and reads; Grafana's only reads:
+    -- GRANT INSERT, SELECT ON mailreports.* TO 'mail-reports'@'localhost';
+    -- GRANT SELECT ON mailreports.* TO 'grafana'@'localhost';
+
+    CREATE DATABASE IF NOT EXISTS mailreports
+        CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+    CREATE TABLE IF NOT EXISTS mailreports.dmarc_report (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        org_name VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+        email VARCHAR(255),
+        report_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+        date_begin DATETIME NOT NULL,
+        date_end DATETIME NOT NULL,
+        policy_domain VARCHAR(253) COLLATE utf8mb4_bin NOT NULL,
+        policy_p VARCHAR(16),
+        policy_sp VARCHAR(16),
+        policy_np VARCHAR(16),
+        policy_adkim VARCHAR(1),
+        policy_aspf VARCHAR(1),
+        policy_pct INT UNSIGNED,
+        message VARCHAR(64) NOT NULL,
+        loaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY report (org_name, report_id, policy_domain)
+    ) ENGINE=InnoDB;
+
+    CREATE TABLE IF NOT EXISTS mailreports.dmarc_record (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        report_ref BIGINT UNSIGNED NOT NULL,
+        source_ip VARCHAR(45) NOT NULL,
+        count INT UNSIGNED NOT NULL,
+        disposition VARCHAR(16),
+        dkim VARCHAR(16),
+        spf VARCHAR(16),
+        header_from VARCHAR(253),
+        envelope_from VARCHAR(253),
+        envelope_to VARCHAR(253),
+        auth_results TEXT NOT NULL,
+        FOREIGN KEY (report_ref) REFERENCES mailreports.dmarc_report (id)
+            ON DELETE CASCADE
+    ) ENGINE=InnoDB;
+
+    CREATE TABLE IF NOT EXISTS mailreports.tlsrpt_report (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        organization_name VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+        report_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+        contact_info VARCHAR(255),
+        date_begin DATETIME NOT NULL,
+        date_end DATETIME NOT NULL,
+        message VARCHAR(64) NOT NULL,
+        loaded_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY report (organization_name, report_id)
+    ) ENGINE=InnoDB;
+
+    CREATE TABLE IF NOT EXISTS mailreports.tlsrpt_policy (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        report_ref BIGINT UNSIGNED NOT NULL,
+        policy_type VARCHAR(16) NOT NULL,
+        policy_domain VARCHAR(253) NOT NULL,
+        mx_host TEXT NOT NULL,
+        successful INT UNSIGNED NOT NULL,
+        failed INT UNSIGNED NOT NULL,
+        FOREIGN KEY (report_ref) REFERENCES mailreports.tlsrpt_report (id)
+            ON DELETE CASCADE
+    ) ENGINE=InnoDB;
+
+    CREATE TABLE IF NOT EXISTS mailreports.tlsrpt_failure (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        policy_ref BIGINT UNSIGNED NOT NULL,
+        result_type VARCHAR(64) NOT NULL,
+        failed_session_count INT UNSIGNED NOT NULL,
+        sending_mta_ip VARCHAR(45),
+        receiving_ip VARCHAR(45),
+        receiving_mx_hostname VARCHAR(255),
+        receiving_mx_helo VARCHAR(255),
+        failure_reason_code VARCHAR(255),
+        additional_information VARCHAR(1024),
+        FOREIGN KEY (policy_ref) REFERENCES mailreports.tlsrpt_policy (id)
+            ON DELETE CASCADE
+    ) ENGINE=InnoDB;
+SQL
+
+$opts = { config: MailReports::DEFAULT_CONFIG }
+$op   = OptionParser.new do |op|
+    op.banner = "Store DMARC aggregate and TLS-RPT reports in MariaDB"
+    op.separator ""
+    op.separator "Usage: #{op.program_name} [-c CONFIG] COMMAND"
+    op.separator ""
+    op.separator "Commands:"
+    op.separator "    deliver    spool the message on stdin, then load it"
+    op.separator "               (the Postfix pipe; exit 75 if not spooled)"
+    op.separator "    replay     load the messages still pending in new/"
+    op.separator "    status     the spool's counts, InfluxDB line protocol"
+    op.separator "    schema     print the SQL creating the database"
+    op.separator ""
+    op.separator "Options:"
+    op.on "-c", "--config=FILE",
+          "Configuration (#{MailReports::DEFAULT_CONFIG})"
+    op.on "-h", "--help" do
+        puts op
+        exit
+    end
+end
+
+def die(msg, code = 1)
+    warn "#{$op.program_name}: #{msg}"
+    exit code
+end
+
+def config = ($config ||= MailReports::Config.load($opts[:config]))
+
+# Errors before the spool write exit 75, so that Postfix retries; after
+# it, the message is the spool's, and the exit is 0 whatever happens.
+def cmd_deliver
+    spool = MailReports::Spool.new(config.spool)
+    spool.prepare
+    $stdin.binmode
+    name = spool.receive($stdin)
+    run_one(MailReports::Runner.new(config), name)
+end
+
+def run_one(runner, name)
+    runner.process(name)
+rescue StandardError => e
+    MailReports::Log.say("err", "#{name}: #{e.class}: #{e.message}"[0, 300])
+end
+
+def cmd_replay
+    runner = MailReports::Runner.new(config)
+    runner.spool.prepare
+    runner.spool.pending.each { run_one(runner, it) }
+end
+
+# A directory that cannot be read prints nothing and fails: a zero would
+# read as "nothing there".
+def cmd_status
+    spool  = MailReports::Spool.new(config.spool)
+    counts = { pending: "new", loaded: "done", duplicate: "duplicate",
+               failed: "failed", unlisted: "unlisted" }
+    fields = counts.map { |key, sub| "#{key}=#{spool.entries(sub).size}i" }
+    puts "mail_reports #{fields.join(",")}"
+end
+
+def cmd_schema = print(SCHEMA)
+
+# In deliver, even a usage error must not bounce the report: 75 keeps it
+# queued while the pipe's command line is put right.
+delivering = ARGV.include?("deliver")
+usage      = delivering ? MailReports::EX_TEMPFAIL : 2
+begin
+    $op.parse!(ARGV, into: $opts)
+    command = ARGV.shift or die "missing COMMAND (see -h)", usage
+    die "unknown command: #{command}", usage unless
+        %w[deliver replay status schema].include?(command)
+    die "#{command} takes no argument", usage unless ARGV.empty?
+
+    send(:"cmd_#{command}")
+rescue OptionParser::ParseError => e
+    die e.message, usage
+rescue MailReports::Error, SystemCallError, IOError => e
+    die e.message, delivering ? MailReports::EX_TEMPFAIL : 1
+end

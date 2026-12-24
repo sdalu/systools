@@ -50,7 +50,7 @@ help:						## show this help (the default)
 	    SH         '$(SH)  (the shell tests run the scripts under, e.g. dash)' \
 	    SHELLCHECK '$(SHELLCHECK)' \
 	    MANDOC     '$(MANDOC)' \
-	    RUBY       '$(RUBY)  (caldav and carddav: 3.4 or later, with nokogiri)'
+	    RUBY       '$(RUBY)  (caldav, carddav: 3.4+, nokogiri; mail-reports: 3.4+, mail, rubyzip)'
 	@echo ''
 	@echo 'There is no build target: the scripts run from bin/ as they are.'
 

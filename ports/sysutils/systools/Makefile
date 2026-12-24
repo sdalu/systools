@@ -21,9 +21,10 @@ NO_BUILD=	yes
 
 TEST_TARGET=	check tests
 
-OPTIONS_DEFINE=	DAV
+OPTIONS_DEFINE=	DAV REPORTS
 OPTIONS_DEFAULT=	DAV
 DAV_DESC=	caldav and carddav, the CalDAV and CardDAV clients (Ruby)
+REPORTS_DESC=	mail-reports, DMARC and TLS-RPT reports into MariaDB (Ruby)
 
 DAV_USES=	ruby shebangfix
 DAV_RUN_DEPENDS=	rubygem-nokogiri>=0:textproc/rubygem-nokogiri
@@ -33,7 +34,16 @@ DAV_PLIST_FILES=	bin/caldav \
 		share/man/man1/caldav.1.gz \
 		share/man/man1/carddav.1.gz
 
-SHEBANG_FILES=	bin/caldav bin/carddav
+REPORTS_USES=	ruby shebangfix
+REPORTS_RUN_DEPENDS=	rubygem-mail>=0:mail/rubygem-mail \
+		rubygem-mysql2>=0:databases/rubygem-mysql2 \
+		rubygem-rubyzip>=0:archivers/rubygem-rubyzip
+REPORTS_TEST_DEPENDS=	rubygem-mail>=0:mail/rubygem-mail \
+		rubygem-rubyzip>=0:archivers/rubygem-rubyzip
+REPORTS_PLIST_FILES=	bin/mail-reports \
+		share/man/man1/mail-reports.1.gz
+
+SHEBANG_FILES=	bin/caldav bin/carddav bin/mail-reports
 ruby_CMD=	${RUBY}
 
 PLIST_FILES=	bin/claude-session \
@@ -92,7 +102,7 @@ PLIST_FILES=	bin/claude-session \
 		share/man/man1/zfs-snapshot.1.gz
 
 # The upstream Makefile installs every tool and its page; it is run as
-# it is, and the option only takes the Ruby tools back out.
+# it is, and the options only take the Ruby tools back out.
 do-install:
 	cd ${WRKSRC} && ${MAKE_CMD} install DESTDIR=${STAGEDIR} \
 	    PREFIX=${PREFIX} MANDIR=${PREFIX}/share/man
@@ -101,5 +111,9 @@ post-install-DAV-off:
 	${RM} ${STAGEDIR}${PREFIX}/bin/caldav ${STAGEDIR}${PREFIX}/bin/carddav \
 	    ${STAGEDIR}${PREFIX}/share/man/man1/caldav.1 \
 	    ${STAGEDIR}${PREFIX}/share/man/man1/carddav.1
+
+post-install-REPORTS-off:
+	${RM} ${STAGEDIR}${PREFIX}/bin/mail-reports \
+	    ${STAGEDIR}${PREFIX}/share/man/man1/mail-reports.1
 
 .include <bsd.port.mk>

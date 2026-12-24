@@ -2,7 +2,7 @@
 # check-port.sh — the FreeBSD port installs every tool and page, no more
 # usage: sh tests/check-port.sh
 #
-# The PLIST_FILES and DAV_PLIST_FILES of ports/sysutils/systools/Makefile
+# The PLIST_FILES and each option's OPT_PLIST_FILES of ports/sysutils/systools/Makefile
 # must name bin/X and share/man/man1/X.1.gz for exactly the tools of bin/
 # and the pages of man/: a tool added here and not to the port, or the
 # other way round, fails make check, rather than the port's check-plist,
@@ -15,7 +15,7 @@ port=ports/sysutils/systools/Makefile
 # The plist's bin/ and share/man/man1/ entries, then a "--" line, then
 # what bin/ and man/ hold, named as the plist names them.
 {
-    awk '/^(DAV_)?PLIST_FILES=/ { on = 1 }
+    awk '/^([A-Z]+_)?PLIST_FILES=/ { on = 1 }
         on {
             for (i = 1; i <= NF; i++)
                 if ($i ~ /^(bin|share\/man\/man1)\//) print $i

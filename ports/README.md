@@ -45,6 +45,15 @@ in the README's table, and fails with a message when it is missing,
 rather than the package pulling in X11 or Ghostscript for every user.
 
 
+## The REPORTS option
+
+Off by default, it installs `mail-reports`, which stores DMARC and
+TLS-RPT reports in MariaDB, with `lang/ruby`, `mail/rubygem-mail`,
+`archivers/rubygem-rubyzip` and `databases/rubygem-mysql2` as run
+dependencies. Only a mail server wants it, and `rubygem-mysql2` brings
+a MariaDB client with it.
+
+
 ## Following the tree
 
 Once the commits the port should carry are pushed to GitHub:

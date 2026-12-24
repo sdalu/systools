@@ -27,6 +27,11 @@ use (they had usage errors on 1 and failures on 2), and `carddav` the
 network errors `caldav` already caught. They run only where a calendar
 is used, a desktop, not on every host the sh tools serve.
 
+`mail-reports` is Ruby by the same kind of decision: the user chose an
+in-house tool over dmarcts-report-parser, after a review. Its job is
+MIME, zip, gzip, XML, JSON and a MariaDB client, none of which sh has,
+and it runs on one host, the mail server, which has Ruby already.
+
 
 ## Portability rules the scripts keep
 
@@ -535,8 +540,9 @@ It declares no dependency for the sh tools: they need only what their
 own job is about and say so when it is missing, so a package that
 pulled in everything any tool can use -- X11, Ghostscript, ffmpeg --
 would install a desktop on a file server. The Ruby tools are the
-exception, behind the DAV option, because without Ruby and nokogiri
-they cannot start at all.
+exception, behind the DAV and REPORTS options, because without Ruby and
+their gems they cannot start at all. REPORTS is off by default: it pulls
+in a MariaDB client, which only the mail server wants.
 
 
 ## caldav and carddav: tested against a server of the suite's own
@@ -888,3 +894,37 @@ kernel was stripped at build or at install. A record written at install
 time would be exact, but it is a trace, and it would go stale under a
 rollback that does not reach the filesystem it sits on. The installed
 world has no such line, and is not checked yet.
+
+## mail-reports: spooled before it is parsed, trusted by position
+
+A Postfix pipe hands it mail from strangers, so the order is fixed:
+the raw message is written to the spool (a temporary file, then a
+rename into `new/`) before anything reads it, and the exit is 0 from
+then on, whatever the parse says. Any other status would bounce the
+report to its sender; 75, before the spool write, keeps it queued in
+Postfix. A refusal moves the file to `failed/`, an untrusted message to
+`unlisted/`, so nothing is lost, and nothing is loaded twice: a report
+already in the database, by its unique key, is a no-op.
+
+Trust is the verdict of this host's own DKIM verifier, read from where
+the verifier writes it: the topmost `Authentication-Results` field,
+above the first `Received`, with the configured authserv-id. A sender
+can write a field of that name and id too; it lands below the
+`Received` this host's server added. A verifier that adds no field to
+an unsigned message would otherwise leave the forged one topmost,
+which is why the position is checked and not the id alone. Trust is
+decided before any part is inflated, so untrusted mail is never
+parsed.
+
+Inflating is capped (`max_size`) while it streams, a zip holds one
+entry whose name is never used, and XML with a DOCTYPE is refused, so
+no entity is expanded and nothing is fetched. A database that is down,
+or a connection lost during a load, leaves the message in `new/` for
+`replay`; a value the database refuses is the message's fault, and
+sends it to `failed/`.
+
+The suite has no MariaDB: `tests/mysql2.rb`, reached through
+`RUBYLIB`, stands in for the gem, holding rows in a JSON file and
+enforcing the columns, unique keys and foreign keys it reads from the
+tool's own `schema` output. The real gem's API is checked only on the
+mail server.

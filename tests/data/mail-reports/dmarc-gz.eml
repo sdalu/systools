@@ -1,0 +1,23 @@
+From: dmarc@example.net
+To: dmarc-reports@example.com
+Subject: Report Domain: example.com Submitter: example.net Report-ID: <net-0001>
+Date: Sat, 28 Apr 2012 12:00:00 +0000
+Message-ID: <2383239596357770396@example.org>
+MIME-Version: 1.0
+Content-Type: application/gzip; name="example.net!example.com!1335571200!1335657599.xml.gz"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="example.net!example.com!1335571200!1335657599.xml.gz"
+
+H4sIALoDLWsCA81VwXKbMBC95ys8vtsCpzSxR1Fy6he0Z0aWFlsTkDSScJ2/
+74IEhridtB0fcrL0dvft7uOB6fO5qRcncF4Z/bTM19lyAVoYqfThafnj+7fV
+43LxzO5oBSD3XLyyu8WCOrDGhbKBwCUPvMMQNe5Qat4AgzNvbA1rDYGSEY1J
+0HBVM22Qon5byYY7sfKt7fhehjosoSQmpqJzcLwURgcuQql0ZdgxBLsjZFJC
+ejKSyJDguiiypemVZDjgKsuynJILFnNwLSgd14c0N0J7OCjN8vv7onjIN1lG
+SUSGOGjZR78WD8V2i/31QEbmbGO3qX7UmlqJt9K2+1r5I4yDGNRBj5IK0yBd
+xGICl6+qYY6SeEigt1WPdb8Rsii6BkpsuvsB8ANiRWB5t1d36Oe8ngnFE8bJ
+6ALzc+AyrRNQKsvy7WadrTfr7RckHtGYJUyrA9tQEg+paWwBJ163qJIc5ZTK
+W+NVQF+mQafImNXtXKFTMDyu329XMcu979YbFCC/64UPI65BlQQdVKXwXUgF
+R+ASXFk508wfwDTQc7yrpbwNx9KBb+swkM3G++ip9i7tqtNu6TLEjm3DdeJn
+OM70OljuYoZRgX9qHNWbkyYm9NVsvy4tuuIje+Brk+/k/nG32xR/Mkhxe4PE
+XW5vENAnqI2FMhg2/3hNAu9Sr900D30C63moQQTjmMcv43j5C3/8v+m8QAFY
+062FLfvLTfxILv9bvwDOtu5a6wYAAA==

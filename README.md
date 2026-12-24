@@ -1,8 +1,9 @@
 # systools
 
 Small system tools, written in POSIX sh, that behave the same on FreeBSD
-and on Linux -- all but three: `caldav` and `carddav`, which are Ruby,
-and `upgrade-src`, which upgrades FreeBSD and runs only there. They
+and on Linux -- all but four: `caldav`, `carddav` and `mail-reports`,
+which are Ruby, and `upgrade-src`, which upgrades FreeBSD and runs only
+there. They
 run from `bin/` as they are, from a symlink, or installed under a prefix;
 there is nothing to build.
 
@@ -19,6 +20,7 @@ there is nothing to build.
 | `do-screenshot` | screenshot the X11 desktop, a mouse-picked area or the active window (now or after a countdown) to a dated PNG, copied to the clipboard and announced; without a mode, a rofi menu asks, in a theme and with icons if given | `maim`; `xdotool` for a window; `xclip`, `notify-send` and `rofi` when present |
 | `is-docked` | tell whether a laptop sits in its dock: on external power, with a USB network interface, and with an external screen | `sysctl` and `ifconfig`, with drm-kmod for the screen (else `xrandr` under X) on FreeBSD; sysfs only on Linux |
 | `low-priority` | run a command at the lowest priority the system allows | `nice`; `idprio` (FreeBSD) or `chrt` and `ionice` (Linux), used when present and permitted |
+| `mail-reports` | store the DMARC aggregate and TLS-RPT reports a Postfix pipe hands it in MariaDB: spooled first, then loaded once each, only when this host's own topmost Authentication-Results shows a passing DKIM signature (of a listed reporter, with an allow list), refusals and untrusted mail kept aside; `replay` loads what waited for the database, `status` prints the spool's counts for telegraf, `schema` the SQL | Ruby 3.4 or later, with the `mail`, `rubyzip`, `rexml` and `mysql2` gems; `logger` |
 | `mullvad-relays` | list Mullvad's VPN relays, selected by country, city, type, provider, ownership, DAITA or speed, as a table, every field, chosen fields for scripts, or a count per place; `-R` draws one at random, `-w` prints its WireGuard `[Peer]` section | `curl`, or FreeBSD's `fetch`, once a day |
 | `openwrt-acl` | manage the MAC accept-list of an OpenWrt SSID over ssh | `ssh` to the router; `uci`, `ubus`, `jsonfilter` and `iw` on it |
 | `pdf2jpg` | turn PDF pages into JPEGs at a pixel size, optionally under a byte cap per page, each stage done by the tool best at it | `pdftoppm`; `magick` to downsample; `cjpeg` (mozjpeg best) or `magick` to encode; `gs` and `pdfinfo` for `-e gs` |

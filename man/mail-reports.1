@@ -1,0 +1,266 @@
+.Dd December 24, 2026
+.Dt MAIL-REPORTS 1
+.Os
+.Sh NAME
+.Nm mail-reports
+.Nd store the DMARC aggregate and TLS-RPT reports mail brings in MariaDB
+.Sh SYNOPSIS
+.Nm
+.Op Fl c Ar config
+.Cm deliver | replay | status | schema
+.Nm
+.Fl h
+.Sh DESCRIPTION
+.Nm
+is run by a Postfix
+.Xr pipe 8
+service, with the message on its standard input.
+It keeps the message in a spool directory first, then finds the
+reports it holds, by their content rather than their names or MIME
+types: in every MIME part, or the body of a single-part message, a zip
+of one entry, a gzip, or a plain document; a DMARC aggregate report, an
+XML document whose root is
+.Ql feedback ,
+DMARCbis's included, or a TLS-RPT report, a JSON object.
+Each report is stored in the database
+.Ql mailreports ,
+one transaction each, once only: a report already there, by its
+reporter and id (and, for DMARC, its domain), is a duplicate, and adds
+nothing.
+.Pp
+A message is trusted, and its reports read at all, only when the
+topmost
+.Ql Authentication-Results
+field, above the first
+.Ql Received
+field, was written by this host's own verifier, its authserv-id the
+configuration's
+.Cm authserv_id ,
+and shows
+.Ql dkim=pass ;
+with an
+.Cm allow
+list, for a
+.Ql header.d
+domain that is listed or under one that is.
+Any lower field, or one with another authserv-id, may have come with
+the message, and is not read.
+The verifier adds its field above the
+.Ql Received
+field this host's server wrote; a verifier that adds none to a message
+it saw no signature on leaves the sender's own field topmost, below that
+.Ql Received ,
+which is why a field there is not read.
+.Pp
+The commands are:
+.Bl -tag -width Ds
+.It Cm deliver
+Spool the message on the standard input, then process it.
+.It Cm replay
+Process the messages still in
+.Pa new/ ,
+those that were spooled while the database was down; for cron.
+.It Cm status
+Print the spool's counts as one line of InfluxDB line protocol,
+measurement
+.Ql mail_reports ,
+integer fields
+.Ql pending ,
+.Ql loaded ,
+.Ql duplicate ,
+.Ql failed
+and
+.Ql unlisted ;
+for telegraf's exec input.
+A spool directory that cannot be read prints nothing, and fails.
+.It Cm schema
+Print the SQL that creates the database and its tables, and, as
+comments, the grants of the tool's login
+.Pq Ql INSERT, SELECT
+and Grafana's
+.Pq Ql SELECT ;
+it reads no configuration.
+.El
+.Ss The spool
+Under the
+.Cm spool
+directory,
+.Pa tmp/ ,
+.Pa new/ ,
+.Pa done/ ,
+.Pa duplicate/ ,
+.Pa failed/
+and
+.Pa unlisted/
+are made when missing.
+A message is written whole in
+.Pa tmp/ ,
+then moved to
+.Pa new/ ,
+then, once processed, to
+.Pa done/
+(its reports loaded),
+.Pa duplicate/
+(every one of them already there),
+.Pa failed/
+(refused) or
+.Pa unlisted/
+(not trusted).
+A run takes a lock on the message before processing it, and passes by
+one another run holds, so
+.Cm deliver
+and
+.Cm replay
+never load it twice.
+While the database cannot be reached, or the connection to it is lost
+during a load, the message stays in
+.Pa new/ ,
+and so do the others of the same
+.Cm replay .
+.Ss Refusals
+A message goes to
+.Pa failed/
+when it holds no report
+.Pq Ql unknown attachment ,
+or when any part that is one is refused: a zip of more than one
+entry, an inflated size past
+.Cm max_size
+.Pq Ql zip bomb ;
+a plain one,
+.Ql oversize ) ,
+XML holding a DOCTYPE, XML or JSON that does not parse, or a report
+lacking a field it needs, or holding one of the wrong type or too
+long.
+Nothing of such a message is loaded.
+Inflating stops as soon as it passes the cap; XML is read with no DTD,
+so no entity is expanded and nothing is fetched; a zip entry's name is
+never used.
+.Ss Logging
+One line per message processed goes to syslog through
+.Xr logger 1 ,
+facility
+.Ql mail ,
+tag
+.Ql mail-reports :
+its spool name, the outcome
+.Pq Ql loaded , duplicate , failed , unlisted ,
+the reason of a refusal, and the reporter and report id of each report
+read; never the message itself.
+Failures, and a message left in
+.Pa new/ ,
+are logged at
+.Ql mail.err ,
+the rest at
+.Ql mail.info .
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Fl c Ar config , Fl -config Ns = Ns Ar config
+The configuration file;
+.Pa /usr/local/etc/mail-reports.conf
+by default.
+.It Fl h , Fl -help
+Print the usage and exit.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/local/etc/mail-reports.conf
+The configuration: lines of
+.Ql key = value ,
+blank lines, and lines starting with
+.Ql # .
+An unknown key, a key given twice, an empty value, or a required key
+missing is an error.
+The keys are:
+.Bl -tag -width authserv_id
+.It Cm spool
+The spool directory, which must exist; required.
+.It Cm credentials
+A
+.Xr mysql 1
+option file whose
+.Ql [client]
+group holds the login (user, password, socket); required.
+.It Cm authserv_id
+The authserv-id of this host's own
+.Ql Authentication-Results
+fields, in any case; required.
+.It Cm allow
+Reporter domains, separated by spaces; when given, only a signature of
+one of them, or of a subdomain of one, makes a message trusted.
+.It Cm max_size
+The largest report, in bytes, inflated; 20971520 (20 MiB) by default.
+.El
+.El
+.Sh EXIT STATUS
+.Cm deliver
+exits 0 once the message is spooled, whatever becomes of it, and 75
+(EX_TEMPFAIL, so that Postfix keeps the mail queued and tries again)
+on any error before: the configuration, the command line, the spool.
+No other status: one would make Postfix bounce the report to its
+sender.
+.Pp
+The other commands:
+.Bl -tag -width Ds -compact
+.It 0
+Success.
+.It 1
+A failure: the configuration, or a spool directory that cannot be read.
+.It 2
+A usage error.
+.El
+.Sh EXAMPLES
+The pipe service, in
+.Pa master.cf ,
+reached through
+.Va transport_maps ,
+run as an unprivileged user of its own:
+.Bd -literal -offset indent
+mailreports unix - n n - 4 pipe
+  user=mailreports size=10485760
+  argv=/usr/local/bin/mail-reports deliver
+.Ed
+.Pp
+A configuration:
+.Bd -literal -offset indent
+spool = /var/spool/mail-reports
+credentials = /usr/local/etc/mail-reports.my.cnf
+authserv_id = mx.example.com
+allow = google.com example.net
+.Ed
+.Pp
+The database, created once by its administrator:
+.Bd -literal -offset indent
+$ mail-reports schema | mysql
+.Ed
+.Pp
+Load what waited for the database, every quarter of an hour, from the
+pipe user's crontab:
+.Bd -literal -offset indent
+*/15 * * * * /usr/local/bin/mail-reports replay
+.Ed
+.Sh SEE ALSO
+.Xr logger 1 ,
+.Xr pipe 8
+.Sh STANDARDS
+.Bl -tag -width "RFC 8601" -compact
+.It RFC 7489
+Domain-based Message Authentication, Reporting, and Conformance
+(DMARC); the aggregate report, appendix C.
+.It RFC 8460
+SMTP TLS Reporting; the report, section 4.
+.It RFC 8601
+Message Header Field for Indicating Message Authentication Status;
+.Ql Authentication-Results .
+.El
+.Sh CAVEATS
+A report is trusted for the signature this host verified, not for who
+it claims to come from: with no
+.Cm allow
+list, anyone whose mail passes DKIM can store a report.
+.Pp
+A message whose reports are all refused or untrusted is kept in the
+spool, not in the database; the spool is never pruned.
+.Pp
+.Nm
+is Ruby, unlike most tools of systools: it needs Ruby 3.4 or later,
+the mail, rubyzip, rexml and mysql2 gems.
