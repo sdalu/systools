@@ -340,6 +340,17 @@ run carddav -U "$url" books
 check_rc 0 "a netrc quoted password: succeeds"
 check_in "$(cat "$dav_log")" 'password=a b"c\d' \
     "a netrc quoted password: spaces, a quote and a backslash kept"
+# Text right after a closing quote is the next word, as auth-source has it.
+printf '%s\n' \
+    'machine 127.0.0.1 login "netrc@example.org"password "x y"' \
+    > "$HOME/.netrc"
+: > "$dav_log"
+run carddav -U "$url" books
+check_rc 0 "a netrc word after a closing quote: succeeds"
+check_in "$(cat "$dav_log")" "user=netrc@example.org " \
+    "a netrc word after a closing quote: the quoted login"
+check_in "$(cat "$dav_log")" "password=x y" \
+    "a netrc word after a closing quote: the next word, the password"
 printf '%s\n' \
     'machine 127.0.0.1 login netrc@example.org password "never shown' \
     > "$HOME/.netrc"

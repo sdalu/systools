@@ -373,15 +373,17 @@ module CardDAV
 
         # The words of a line, split on whitespace, except that a word
         # starting with a double quote runs to the next unescaped one,
-        # \" being a quote and \\ a backslash inside it.  An unterminated
-        # quote would cut a password short, so it is an error naming the
-        # file (never the line).
+        # \" being a quote and \\ a backslash inside it; text right after
+        # the closing quote is the next word, as auth-source, transcribe
+        # and vocalise read it.  An unterminated quote would cut a
+        # password short, so it is an error naming the file (never the
+        # line).
         def netrc_split(line, file)
             words = []
             rest  = line.strip
             until rest.empty?
                 if rest.start_with?('"')
-                    quoted = rest.match(/\A"((?:[^"\\]|\\.)*)"(?=\s|\z)/m) or
+                    quoted = rest.match(/\A"((?:[^"\\]|\\.)*)"/m) or
                         raise Error, "#{file}: unterminated double quote"
                     words << quoted[1].gsub(/\\(.)/m, '\1')
                     rest = quoted.post_match.lstrip

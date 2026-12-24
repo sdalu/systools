@@ -440,7 +440,8 @@ A word in double quotes may hold spaces, with
 .Ql \e\&"
 for a quote and
 .Ql \e\e
-for a backslash inside it; an unterminated quote is an error.
+for a backslash inside it; text right after the closing quote is the
+next word, and an unterminated quote is an error.
 .It Pa ~/.local/share/caldav/
 Where
 .Fl B
